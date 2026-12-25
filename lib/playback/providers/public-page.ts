@@ -1,7 +1,6 @@
 import { lookup } from 'node:dns/promises';
-import { load } from 'cheerio';
-import { boundedText, ProviderCapacityError, ProviderDeferredError, ProviderNoFeedError, sanitizedRead, type PlayerDocument,type ProviderPlayback, type ProviderResource, type ResourceKind } from '../provider.ts';
-import type { MediaPhase } from '../../football/shared.ts';
+import { nativePlayback, type PublicMedia } from '../../../native/collector/bridge.cjs';
+import { boundedText, playbackTraceId, ProviderCapacityError, ProviderDeferredError, ProviderNoFeedError, sanitizedRead, type PlayerDocument,type ProviderPurpose,type ProviderPlayback, type ProviderResource, type ResourceKind } from '../provider.ts';
 import { wrapDlivePixelResource } from './streameast-pixel.ts';
 import {probeFetch,probeHttpResponse,probeObserverLease,releaseObserverAfterClose} from '../probe-capacity.ts';
 
@@ -64,36 +63,35 @@ export async function get(value: string, signal: AbortSignal, requester: Request
 }
 
 export function hlsUrl(url: URL, response: Response): boolean {
-  const type = response.headers.get('content-type') || '';
-  return /(?:application\/(?:vnd\.apple\.mpegurl|x-mpegurl)|audio\/mpegurl)/i.test(type) ||
-    (!/text\/html/i.test(type) && /\.m3u8$/i.test(url.pathname));
+  return response.ok && nativePlayback().observedMediaKind(url.href, response.headers.get('content-type') ?? '') === 'hls';
 }
 
 export function resource(value: URL, referer: URL, kind: ResourceKind, requester: Requester, userAgent='Mozilla/5.0',mode:'finite'|'progressive'='finite'): ProviderResource {
-  let current = value;
+  const root = nativePlayback().publicMedia(value.href, null, kind === 'media', false);
+  if (!root) throw new Error('Unsupported provider URL');
+  return openResource(root, referer, kind, requester, userAgent, mode);
+}
+
+function openResource(value: PublicMedia, referer: URL, kind: ResourceKind, requester: Requester,
+  userAgent: string, mode: 'finite' | 'progressive' = 'finite'): ProviderResource {
+  let current = value.url;
   const continuous=mode==='progressive'?continuousRead():undefined;
-  const hockeySegment=/^\/([a-z]+-[a-z]+)\/[a-z0-9]{32}\/[1-9]\d*\.ts$/i.exec(value.pathname);
-  const hockeyCredentials=/^\?(?:e=\d{10}&st=[A-Za-z0-9_-]{22}|st=[A-Za-z0-9_-]{22}&e=\d{10})$/.test(value.search);
-  const identity=kind==='media'&&value.origin==='https://hls.hockey.do'&&!value.username&&!value.password&&
-    !value.port&&!value.hash&&hockeySegment?.[1].length===12&&hockeyCredentials?
-    `${value.origin}${value.pathname}`:value.href;
   return {
-    kind, identity,
+    kind, identity: value.identity, hlsSequenceNamespace: value.hlsSequenceNamespace,
     async read({ signal, range }) {
-      const result = await get(current.href, signal, requester, referer, range,
+      const result = await get(current, signal, requester, referer, range,
         kind === 'media' ? RESOURCE_READ_MS : HEADER_WAIT_MS, userAgent,continuous);
-      current = result.url;
-      if (kind === 'playlist' && !hlsUrl(current, result.response)) {
+      current = result.url.href;
+      const read = sanitizedRead(result.response);
+      if (kind === 'playlist' && !hlsUrl(result.url, result.response)) {
         await result.response.body?.cancel();
         throw new Error('Provider did not return HLS');
       }
-      return {...sanitizedRead(result.response),url:current.href};
+      return {...read,url:current};
     },
     resolve(reference, expected) {
-      try {
-        const child = sportsurgeUrl(new URL(reference, current).href);
-        return child ? resource(child, referer, expected, requester, userAgent) : null;
-      } catch { return null; }
+      const child = nativePlayback().publicMedia(current, reference, expected === 'media', kind === 'playlist');
+      return child ? openResource(child, referer, expected, requester, userAgent) : null;
     },
   };
 }
@@ -101,42 +99,22 @@ export function resource(value: URL, referer: URL, kind: ResourceKind, requester
 type PublicObservation={kind:'page';destination:URL;embeddedEvent?:URL}|{kind:'streameast-server';
   serverUrl:URL;eventUrl:URL;sourceEventId:string;serverId:string};
 
-function observerPhase(value:unknown):MediaPhase|null {
-  return value==='activation'||value==='capture'||value==='ownership'||value==='replay' ? value : null;
-}
-
-function observerOutcome(value:unknown):{kind:'no-feed';phase:MediaPhase}|
-  {kind:'incomplete';phase:MediaPhase;retryAfterMs:number;reason:'upstream'|'unverified'}|null {
-  if (!value || typeof value!=='object' || !('kind' in value) || !('phase' in value)) return null;
-  const phase=observerPhase(value.phase);
-  if (!phase) return null;
-  if (value.kind==='no-feed' && phase==='activation' && 'reason' in value && value.reason==='offline')
-    return {kind:'no-feed',phase};
-  if (value.kind==='incomplete' && 'retryAfterMs' in value &&
-    typeof value.retryAfterMs==='number' && Number.isInteger(value.retryAfterMs) &&
-    value.retryAfterMs>=30000 && value.retryAfterMs<=120000) return {kind:'incomplete',phase,retryAfterMs:value.retryAfterMs,
-      reason:'reason'in value&&value.reason==='upstream-http'?'upstream':'unverified'};
-  return null;
-}
-
-function observedPlayer(value:unknown):PlayerDocument|undefined{
-  if(!value||typeof value!=='object'||!('player'in value)||!value.player||typeof value.player!=='object'||
-    !('url'in value.player)||typeof value.player.url!=='string'||!('referer'in value.player)||typeof value.player.referer!=='string'||
-    !(sportsurgeUrl(value.player.url)||/^https:\/\/embed\.st\/embed\/ingest\/[a-zA-Z0-9_-]{1,120}\/[1-9][0-9]{0,2}\/#player=clappr&autoplay=true$/.test(value.player.url))||
-    !sportsurgeUrl(value.player.referer))return;
-  return {url:value.player.url,referer:value.player.referer};
+function observedPlayer(value:unknown):PlayerDocument|undefined {
+  if(!value||typeof value!=='object'||!('url' in value)||typeof value.url!=='string'||
+    !('referer' in value)||typeof value.referer!=='string')return;
+  return nativePlayback().observedPlayerDocument(value.url,value.referer)??undefined;
 }
 
 async function observedPublicRequest(request:PublicObservation, signal: AbortSignal,
-  purpose: 'playback' | 'probe'): Promise<ProviderPlayback | null> {
+  purpose: ProviderPurpose): Promise<ProviderPlayback | null> {
   const destination=request.kind==='page'?request.destination:request.serverUrl;
   const origin = process.env.SUNDAY_ROOM_SPORTSURGE_OBSERVER_ORIGIN;
   const token = process.env.SUNDAY_ROOM_CONTROL_TOKEN;
   if (!origin || !token || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin)) {
-    if (purpose === 'probe') throw new ProviderDeferredError(30000);
+    if (purpose !== 'playback') throw new ProviderDeferredError(30000);
     return null;
   }
-  const release=purpose==='probe'?await probeObserverLease(signal):()=>{};
+  const release=purpose!=='playback'?await probeObserverLease(signal):()=>{};
   let transferred=false;
   const captureStarted=Date.now();
   try {
@@ -145,26 +123,28 @@ async function observedPublicRequest(request:PublicObservation, signal: AbortSig
     signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
     headers: { 'Content-Type': 'application/json', 'x-sunday-control-token': token },
     body: JSON.stringify(request.kind==='page' ?
-      {url:destination.href,purpose,embeddedEventUrl:request.embeddedEvent?.href} :
-      {url:destination.href,purpose,selection:{kind:'streameast-server',eventUrl:request.eventUrl.href,
+      {url:destination.href,purpose,traceId:playbackTraceId(),embeddedEventUrl:request.embeddedEvent?.href} :
+      {url:destination.href,purpose,traceId:playbackTraceId(),selection:{kind:'streameast-server',eventUrl:request.eventUrl.href,
         sourceEventId:request.sourceEventId,serverId:request.serverId}}),
   });
   if (response.status === 404 || response.status === 503) {
     const body=await boundedText(response,1024,true).catch(()=>null);
-    let value:unknown=null;
-    if(body)try{value=JSON.parse(body);}catch{}
-    const outcome=observerOutcome(value);
+    const outcome=body?nativePlayback().observerOutcome(body):null;
     if (response.status===404 && outcome?.kind==='no-feed') throw new ProviderNoFeedError(outcome.phase);
-    const player=observedPlayer(value);
-    if(response.status===503&&outcome?.kind==='incomplete'&&player)return {root:null,player,timings:{captureMs:Math.min(300000,Date.now()-captureStarted)},close(){}};
-    if (response.status===503 && outcome?.kind==='incomplete')
-      throw new ProviderDeferredError(outcome.retryAfterMs,outcome.phase,outcome.reason);
+    if (response.status===503 && outcome?.kind==='incomplete') {
+      const timings={captureMs:Math.min(300000,Date.now()-captureStarted)};
+      if(outcome.player)return {root:null,player:outcome.player,timings,close(){}};
+      throw new ProviderDeferredError(outcome.retryAfterMs,outcome.phase,outcome.reason,timings);
+    }
     if (response.status===404) return null;
     throw new ProviderCapacityError();
   }
   if (!response.ok) {
     await response.body?.cancel();
+    signal.throwIfAborted();
     if (response.status === 429) throw new ProviderCapacityError();
+    if (response.status===408 || response.status>=500)
+      throw new ProviderDeferredError(30000,'capture','upstream',{captureMs:Math.min(300000,Date.now()-captureStarted)});
     throw new Error('Browser observer failed');
   }
   const value: unknown = JSON.parse(await boundedText(response, 8192));
@@ -196,7 +176,7 @@ async function observedPublicRequest(request:PublicObservation, signal: AbortSig
   transferred=true;
   return {root:transport === 'dlive-pixel-gzip-ts' ? wrapDlivePixelResource(root) : root,
     timings:{captureMs:Math.min(300000,Date.now()-captureStarted)},
-    ...(observedPlayer(value)?{player:observedPlayer(value)}:{}),close(){
+    player:'player' in value?observedPlayer(value.player):undefined,close(){
     if (closed) return;
     closed = true;
     releaseObserverAfterClose(async()=>{
@@ -210,12 +190,12 @@ async function observedPublicRequest(request:PublicObservation, signal: AbortSig
 }
 
 export function observedPublicPage(destination: URL, signal: AbortSignal,
-  purpose: 'playback' | 'probe',embeddedEvent?:URL): Promise<ProviderPlayback | null> {
+  purpose: ProviderPurpose,embeddedEvent?:URL): Promise<ProviderPlayback | null> {
   return observedPublicRequest({kind:'page',destination,embeddedEvent},signal,purpose);
 }
 
 export function observedStreameastServerPage(choice:{serverUrl:URL;eventUrl:URL;sourceEventId:string;serverId:string},
-  signal:AbortSignal,purpose:'playback'|'probe'):Promise<ProviderPlayback|null> {
+  signal:AbortSignal,purpose:ProviderPurpose):Promise<ProviderPlayback|null> {
   return observedPublicRequest({kind:'streameast-server',...choice},signal,purpose);
 }
 
@@ -232,15 +212,6 @@ export async function publishedPublicVideo(destination: URL, parent: URL, signal
     await response.body?.cancel();
     return null;
   }
-  const $=load(await boundedText(response,MAX_PAGE_BYTES));
-  const videos=$('#player video, .player video').toArray();
-  if (videos.length!==1) return null;
-  const values=$(videos[0]).find('source[src]').map((_index,node)=>$(node).attr('src')).get();
-  const own=$(videos[0]).attr('src');
-  if (own) values.push(own);
-  if (values.length!==1) return null;
-  let media:URL;
-  try { media=new URL(values[0],destination); } catch { return null; }
-  if (!sportsurgeUrl(media.href) || !/\.m3u8$/i.test(media.pathname)) return null;
-  return {root:resource(media,destination,'playlist',requester),close(){}};
+  const media = nativePlayback().publishedVideo(await boundedText(response, MAX_PAGE_BYTES), destination.href);
+  return media ? {root: resource(new URL(media), destination, 'playlist', requester), close() {}} : null;
 }

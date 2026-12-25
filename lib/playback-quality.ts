@@ -47,3 +47,16 @@ export function chooseDefaultLevel({ preference, levels }: {
   });
   return sameHeight[0].index;
 }
+
+export function chooseVerificationLevel(levels: readonly QualityLevel[]): number {
+  const known = levels.filter(level => Number.isFinite(level.height) && level.height > 0);
+  const candidates = known.length > 0 ? known : levels.filter(level => Number.isFinite(level.bitrate) && level.bitrate > 0);
+  candidates.sort((left, right) => {
+    if (known.length > 0 && left.height !== right.height) return left.height - right.height;
+    const leftBitrate = Number.isFinite(left.bitrate) && left.bitrate > 0 ? left.bitrate : Infinity;
+    const rightBitrate = Number.isFinite(right.bitrate) && right.bitrate > 0 ? right.bitrate : Infinity;
+    if (leftBitrate !== rightBitrate) return leftBitrate < rightBitrate ? -1 : 1;
+    return left.index - right.index;
+  });
+  return candidates[0]?.index ?? -1;
+}

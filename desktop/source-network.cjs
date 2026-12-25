@@ -40,15 +40,18 @@ async function pinnedAddress(host,isActive=()=>true,resolver=lookup){
     return addresses.find(item=>item.family===4)||addresses[0];
   }finally{clearTimeout(timer);}
 }
+// Players probe for a sandboxed frame by embedding one of these inert PDFs; the second is an empty 3x3 page.
+const PDF_SANDBOX_PROBES=new Set(['data:application/pdf;base64,aG1t',
+  'data:application/pdf;base64,JVBERi0xLg0KdHJhaWxlcjw8L1Jvb3Q8PC9QYWdlczw8L0tpZHNbPDwvTWVkaWFCb3hbMCAwIDMgM10+Pl0+Pj4+Pj4=']);
 function sourceRequestAllowed(details,sourceUrl){
-  if(details.resourceType==='object'&&details.url==='data:application/pdf;base64,aG1t')return true;
+  if(details.resourceType==='object'&&PDF_SANDBOX_PROBES.has(details.url))return true;
   return !!publicNetworkUrl(details.url)&&(!details.url.startsWith('wss://')||details.resourceType==='webSocket')&&
     !blocksSourceRequest(details,sourceUrl);
 }
 
 function createNetworkBudget({mode='capture',onLimit=()=>{},now=Date.now,
   requests=mode==='capture'?300:1200,connects=mode==='capture'?100:300,
-  bytes=mode==='capture'?24*1024*1024:128*1024*1024,frames=32,tunnels=mode==='capture'?64:16}={}){
+  bytes=mode==='capture'?24*1024*1024:128*1024*1024,frames=32,tunnels=64}={}){
   const limits={requests,connects,bytes},used={requests:0,connects:0,bytes:0};
   const buckets=Array.from({length:60},()=>({requests:0,connects:0,bytes:0}));
   const sockets=new Set();

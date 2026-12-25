@@ -3,6 +3,15 @@ import test from 'node:test';
 import {dashManifestScope} from '../lib/playback/dash-manifest.ts';
 
 const base='https://media.example/sport/manifests/main.mpd';
+test('DASH uses published bandwidth formatting and rejects unknown placeholders before valid ones', () => {
+  const manifest = (media: string) => `<MPD><Period><AdaptationSet><Representation id="v" bandwidth="800">
+    <SegmentTemplate media="${media}"/></Representation></AdaptationSet></Period></MPD>`;
+  const scope = dashManifestScope(manifest('v-$Bandwidth%05d$-$Number$.m4s'), base);
+  assert.equal(scope.allows('v-00800-12.m4s', 'segment'), true);
+  assert.equal(scope.allows('v-800-12.m4s', 'segment'), false);
+  assert.throws(() => dashManifestScope(manifest('$Unknown$-$Number$.m4s'), base));
+});
+
 test('DASH scopes inherit BaseURL and templates but keep Location relative to the document',()=>{
   const scope=dashManifestScope('<MPD><BaseURL>../tracks/</BaseURL><Location>alternate.mpd</Location><Period><AdaptationSet><SegmentTemplate initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/segment-$Number%05d$.m4s"/><Representation id="video"><BaseURL>high/</BaseURL></Representation></AdaptationSet></Period></MPD>',base);
   assert.equal(scope.allows('/sport/manifests/alternate.mpd','manifest'),true);

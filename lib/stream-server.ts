@@ -7,8 +7,24 @@ import type {PlayerCapability} from './stream-relay.ts';
 import type {MediaCheckResult,MediaPhase} from './football/shared.ts';
 import verificationPolicy from './playback/verification-policy.json' with {type:'json'};
 import {dashManifestScope} from './playback/dash-manifest.ts';
+import {providerLink} from './playback/provider-registry.ts';
+import {prepareVideo} from './playback/verification-media.ts';
+import {publicHttpsUrl} from './playback/public-http.ts';
 
 const noStore={'Cache-Control':'no-store'};
+
+export async function feedLink(gameId:string,candidateId:string,signal:AbortSignal,send:typeof command=command):Promise<Response>{
+  const reply=await send({kind:'feed-link',gameId,candidateId});
+  if(reply.kind==='error')return Response.json({error:reply.message},{status:reply.status,headers:noStore});
+  if(reply.kind!=='feed-link')return Response.json({error:'Feed link is unavailable.'},{status:502,headers:noStore});
+  try{
+    const target=await providerLink(reply.locator,AbortSignal.any([signal,AbortSignal.timeout(12000)]));
+    if(!publicHttpsUrl(target.href))throw new Error('Unsupported feed address');
+    return new Response(null,{status:303,headers:{...noStore,Location:target.href,'Referrer-Policy':'no-referrer'}});
+  }catch{
+    return Response.json({error:'The source could not provide this feed link. Try again later.'},{status:502,headers:noStore});
+  }
+}
 const dashScopes=new WeakMap<ProviderResource,ReturnType<typeof dashManifestScope>>();
 const transientNetworkCodes=new Set(['ECONNRESET','ECONNREFUSED','ETIMEDOUT','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET']);
 function relayFailure(error:unknown,message:string,phase:MediaPhase='replay'):Response {
@@ -19,7 +35,8 @@ function relayFailure(error:unknown,message:string,phase:MediaPhase='replay'):Re
     const delay=error instanceof ProviderDeferredError?error.retryAfterMs:30_000;
     const retryAfterMs=Number.isFinite(delay)?Math.min(120_000,Math.max(2000,delay)):30_000;
     const outcome:MediaCheckResult={kind:'deferred',reason:capacity?'capacity':error instanceof ProviderDeferredError?error.reason??'upstream':'upstream',
-      phase:error instanceof ProviderDeferredError?error.phase??phase:phase,retryAfterMs};
+      phase:error instanceof ProviderDeferredError?error.phase??phase:phase,retryAfterMs,
+      ...(error instanceof ProviderDeferredError&&error.timings?{timings:error.timings}:{})};
     return Response.json({error:'The provider stream is still being checked.',outcome},
       {status:capacity?429:503,headers:{...noStore,'Retry-After':String(Math.ceil(retryAfterMs/1000))}});
   }
@@ -41,6 +58,11 @@ function verificationPermit(signal:AbortSignal):()=>void {
   let released=false;
   return ()=>{if(released)return;released=true;verificationReads.active--;};
 }
+const prepareVerification:typeof prepareVideo=async(resource,lifetime,signal,hasPlayer)=>{
+  const release=verificationPermit(signal);
+  try{return await prepareVideo(resource,lifetime,signal,hasPlayer);}
+  finally{release();}
+};
 async function readResource(resource:ProviderResource,grant:StreamGrant,signal:AbortSignal,range?:string){
   if(grant.purpose!=='verification')return resource.read({signal,range});
   const release=verificationPermit(signal);
@@ -109,9 +131,10 @@ export async function streamIndex(gameId:string,sessionId:string|null,candidateI
     const playback=await openGeneration(grant,reply.candidate.locator,requestSignal,opener,
       reply.kind==='verification-authorized'?'probe':'playback',
       reply.kind==='verification-authorized'?reply.deadline:undefined);
-    if(!playback.root||playback.root.kind!=='playlist')throw new StreamPlaylistError('unsupported','This source requires its resolved player');
+    const root=playback.preparation?playback.preparation.root:playback.root;
+    if(!root||root.kind!=='playlist')throw new StreamPlaylistError('unsupported','This source requires its resolved player');
     phase='replay';
-    return await playlist(playback.root,grant,requestSignal,send);
+    return await playlist(root,grant,requestSignal,send);
   } catch (error) {
     return relayFailure(error,'Browser stream lookup failed:',phase);
   }
@@ -119,7 +142,7 @@ export async function streamIndex(gameId:string,sessionId:string|null,candidateI
 
 export async function streamPresentation({gameId,sessionId,candidateId,generation,intent,signal:requestSignal}:{
   gameId:string;sessionId:string|null;candidateId:string|null;generation:string|null;
-  intent:'primary'|'fallback';signal:AbortSignal;
+  intent:'primary'|'fallback'|'prepare';signal:AbortSignal;
 },{send=command,opener,offer=offerIsolatedPlayer}:{
   send?:typeof command;opener?:Parameters<typeof openGeneration>[3];offer?:typeof offerIsolatedPlayer;
 }={}):Promise<Response>{
@@ -134,16 +157,23 @@ export async function streamPresentation({gameId,sessionId,candidateId,generatio
     if(reply.kind==='error'){if(reply.status===410)revokeStreamGeneration(sessionId,number);return Response.json({error:reply.message},{status:reply.status,headers:noStore});}
     if((reply.kind!=='authorized'&&reply.kind!=='verification-authorized')||
       (reply.kind==='authorized'?reply.session.gameId:reply.target.gameId)!==gameId||reply.candidate.id!==candidateId)return new Response(null,{status:403});
+    if(intent==='prepare'&&reply.kind!=='verification-authorized')return new Response(null,{status:403});
     const grant:StreamGrant={sessionId,candidateId,generation:number,gameId,...(reply.kind==='verification-authorized'?{purpose:'verification' as const}:{})};
     const deadline=reply.kind==='verification-authorized'?reply.deadline:undefined;
-    const playback=await openGeneration(grant,reply.candidate.locator,requestSignal,opener,grant.purpose?'probe':'playback',deadline);
+    const playback=await openGeneration(grant,reply.candidate.locator,requestSignal,opener,
+      grant.purpose?'probe':'playback',deadline,intent==='prepare'?prepareVerification:undefined);
     requestSignal.throwIfAborted();
+    if(intent==='prepare'){
+      if(!playback.root&&!playback.player)return Response.json({outcome:{kind:'unavailable',reason:'no-feed',phase:'resolution'}},{status:404,headers:noStore});
+      return Response.json({kind:'prepared',screen:playback.preparation?.screen},{headers:noStore});
+    }
+    const root=playback.preparation?playback.preparation.root:playback.root;
     let presentation:Presentation;
-    if(intent==='primary'&&playback.root){
+    if(intent==='primary'&&root){
       const query=new URLSearchParams({session:sessionId,candidate:candidateId,generation:String(number),intent:'fallback'});
-      presentation={kind:playback.root.kind==='playlist'?'hls':playback.root.kind==='media'?'progressive':playback.root.kind,
-        url:playback.root.kind==='playlist'?`/api/stream/${encodeURIComponent(gameId)}/index.m3u8?session=${encodeURIComponent(sessionId)}&candidate=${encodeURIComponent(candidateId)}&generation=${number}`:
-          `/api/stream/media/${registerResource(grant,playback.root)}`,
+      presentation={kind:root.kind==='playlist'?'hls':root.kind==='media'?'progressive':root.kind,
+        url:root.kind==='playlist'?`/api/stream/${encodeURIComponent(gameId)}/index.m3u8?session=${encodeURIComponent(sessionId)}&candidate=${encodeURIComponent(candidateId)}&generation=${number}`:
+          `/api/stream/media/${registerResource(grant,root)}`,
         ...(playback.player?{fallbackUrl:`/api/stream/${encodeURIComponent(gameId)}/presentation?${query}`}:{})};
     }else{
       const player=playback.player;
@@ -162,8 +192,14 @@ export async function streamPresentation({gameId,sessionId,candidateId,generatio
   }finally{requestSignal.removeEventListener('abort',onAbort);}
 }
 
-export function revokeVerificationTarget(sessionId:string,generation:number):void {
+export async function revokeVerificationTarget(sessionId:string,generation:number):Promise<void> {
   revokeStreamGeneration(sessionId,generation);
+  const origin=process.env.SUNDAY_ROOM_SPORTSURGE_OBSERVER_ORIGIN,token=process.env.SUNDAY_ROOM_CONTROL_TOKEN;
+  if(!origin||!token)return;
+  const response=await fetch(`${origin}/verify/${encodeURIComponent(sessionId)}`,{method:'DELETE',redirect:'manual',
+    headers:{'x-sunday-control-token':token},signal:AbortSignal.timeout(4000)});
+  await response.body?.cancel();
+  if(!response.ok)throw new Error('Verification player release was not acknowledged');
 }
 
 export async function streamToken(token:string,range:string|null,
@@ -217,9 +253,20 @@ export async function streamToken(token:string,range:string|null,
 export async function offerIsolatedPlayer(target:StreamGrant,player:PlayerDocument,deadline?:number):Promise<PlayerCapability>{
   const origin=process.env.SUNDAY_ROOM_SPORTSURGE_OBSERVER_ORIGIN,token=process.env.SUNDAY_ROOM_CONTROL_TOKEN;
   if(!origin||!token||!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin))throw new ProviderCapacityError();
-  const response=await fetch(`${origin}/player`,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(3000),
-    headers:{'Content-Type':'application/json','x-sunday-control-token':token},body:JSON.stringify({target,player,deadline})});
-  if(!response.ok){await response.body?.cancel();throw new ProviderCapacityError();}
+  const budget=Math.min(40_000,deadline===undefined?40_000:deadline-Date.now());
+  if(budget<=0)throw new ProviderDeferredError(30000,'activation','timeout');
+  let response:Response;
+  try {
+    response=await fetch(`${origin}/player`,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(budget),
+      headers:{'Content-Type':'application/json','x-sunday-control-token':token},body:JSON.stringify({target,player,deadline})});
+  }catch(error){
+    throw new ProviderDeferredError(30000,'activation',error instanceof Error&&error.name==='TimeoutError'?'timeout':'upstream');
+  }
+  if(!response.ok){
+    await response.body?.cancel();
+    if(response.status===429)throw new ProviderCapacityError();
+    throw new ProviderDeferredError(30000,'activation',response.status<500?'unverified':'upstream');
+  }
   const value:unknown=await response.json();
   if(!value||typeof value!=='object'||!('capability'in value)||typeof value.capability!=='string'||!/^[a-f0-9-]{36}$/.test(value.capability))
     throw new Error('Invalid player capability');

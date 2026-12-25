@@ -16,7 +16,8 @@ const drain=async()=>{for(let i=0;i<80;i++)await new Promise(setImmediate);};
 
 for(const capacity of [true,false])test(capacity
   ? 'busy source browsers return a short capacity wait to the playback verifier'
-  : 'incomplete source capture remains deferred instead of claiming failed playback',async()=>{
+  : 'incomplete source capture remains deferred instead of claiming failed playback',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:at});
   const value=fixture(true);
   try{
     await value.refresh(0);
@@ -28,7 +29,7 @@ for(const capacity of [true,false])test(capacity
       });
     assert.equal(response.status,capacity?429:503);
     assert.equal(response.headers.get('Retry-After'),capacity?'2':'30');
-    revokeVerificationTarget(target.sessionId,target.generation);
+    await revokeVerificationTarget(target.sessionId,target.generation);
   }finally{await value.stop();}
 });
 
@@ -80,7 +81,7 @@ test('Available expires at the proof deadline even inside the inventory cache wi
     const after=await value.snapshot();
     assert.equal(before?.games[0].candidates[0].availability.kind,'playable');
     assert.deepEqual(after?.games[0].candidates[0].availability,
-      {kind:'checking',progress:{kind:'active',since:at+1_798_000}});
+      {kind:'checking',progress:{kind:'deferred',reason:'capacity',since:at+1_800_000,retryAt:at+1_800_000}});
     assert.notEqual(before,after);
     const opened=await value.coordinator.command({kind:'open',gameId:value.game.id,manual:false});
     assert.equal(opened.kind,'error');
@@ -115,7 +116,8 @@ test('a private trial cannot authorize a new locator that reused its candidate I
   }finally{await value.stop();}
 });
 
-test('a private trial opens playlist and media through the relay, then revokes both',async()=>{
+test('a private trial opens playlist and media through the relay, then revokes both',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:at});
   const value=fixture(true);
   try{
     await value.refresh(0);
@@ -141,7 +143,7 @@ test('a private trial opens playlist and media through the relay, then revokes b
     const segment=await streamToken(token,null,new AbortController().signal,send);
     assert.equal(segment.status,200);
     assert.equal(await segment.text(),'decoded segment');
-    revokeVerificationTarget(target.sessionId,target.generation);
+    await revokeVerificationTarget(target.sessionId,target.generation);
     assert.equal((await streamToken(token,null,new AbortController().signal,send)).status,404);
   }finally{await value.stop();}
 });

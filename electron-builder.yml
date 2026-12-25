@@ -14,7 +14,9 @@ files:
   - desktop/**
   - native/collector/bridge.cjs
   - lib/football/source-registry.json
+  - lib/desktop-settings-contract.cjs
   - lib/playback/verification-policy.json
+  - lib/playback/trace-context.cjs
   # `!node_modules/**` keeps the dev tree out, which a blanket `node_modules/**` does not:
   # that ships all 29,000 dev packages. List the runtime dependency graphs explicitly.
   # Verified rather than assumed: `tests/packaged-desktop.mjs` reads the packaged asar and
@@ -22,6 +24,7 @@ files:
   # this file omitted three of these and shipped an app that opened a window titled
   # "Error", which the smoke test could only report as a bare timeout.
   - '!node_modules/**'
+  - node_modules/zod/**
   - node_modules/@ghostery/adblocker/**
   - node_modules/@ghostery/adblocker-content/**
   - node_modules/@ghostery/adblocker-extended-selectors/**

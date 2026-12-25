@@ -16,6 +16,44 @@ const root='https://chatgpt.hereisman.net/playlist/57069/load-playlist';
 const variant='https://pl.playlist3.space/playlist/57069/proton1/caxi';
 const media=`https://proton1.2f4049362e3069c1dbb69a47b280e76a.r2.cloudflarestorage.com/scripts/NTcwNjk%3D/segment.txt?X-Amz-Signature=${'a'.repeat(64)}`;
 
+test('a full relay renews an existing token without eviction and drops the least recently used token on insertion', () => {
+  const owner = grant('full-relay');
+  const media = (n: number): ProviderResource => ({
+    kind: 'media', identity: `segment-${n}`, async read() { throw new Error('unexpected read'); }, resolve() { return null; },
+  });
+  try {
+    const tokens = Array.from({length: 4096}, (_, i) => registerResource(owner, media(i)));
+    assert.equal(registerResource(owner, media(0)), tokens[0]);
+    assert.equal(resourceCount(), 4096);
+    assert.ok(registeredResource(tokens[1]));
+    registerResource(owner, media(4096));
+    assert.ok(registeredResource(tokens[0]));
+    assert.ok(registeredResource(tokens[1]));
+    assert.equal(registeredResource(tokens[2]), null);
+  } finally {
+    revokeSession(owner.sessionId);
+  }
+});
+
+test('the relay rejects contradictory playlists before publishing any resources', () => {
+  const owner = grant('contradictory-playlist');
+  const source: ProviderResource = {
+    kind: 'playlist', identity: 'index', async read() { throw new Error('unexpected read'); },
+    resolve(uri, kind) { return {...source, identity: uri, kind}; },
+  };
+  const before = resourceCount();
+  try {
+    for (const text of [
+      '#EXTM3U-other\n#EXTINF:4,\nseg.ts',
+      '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:3\n#EXTINF:4,\nseg.ts\n#EXT-X-MEDIA-SEQUENCE:4',
+      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=https://example.com/key\n#EXTINF:4,\nseg.ts',
+    ]) {
+      assert.throws(() => rewritePlaylist(text, source, owner), /Invalid/);
+      assert.equal(resourceCount(), before);
+    }
+  } finally { revokeSession(owner.sessionId); }
+});
+
 test('live relay preserves old segment URLs when upstream signatures refresh',async()=>{
   const owner=grant('rotating-live-signatures');
   const resource=(identity:string,kind:'playlist'|'media'='playlist'):ProviderResource=>({
@@ -124,6 +162,7 @@ test('Gooz provider accepts only its player-bound HLS grammar',()=>{
   assert.equal(validGoozResourceUrl(root,'57069','playlist'),true);
   assert.equal(validGoozResourceUrl(variant,'57069','playlist'),true);
   assert.equal(validGoozResourceUrl(media,'57069','media'),true);
+  assert.equal(validGoozResourceUrl(media,'57069','dash'),false);
   assert.equal(validGoozResourceUrl('https://pl.playlist5.space/playlist/57083/mountainstormbreeze25/caxi','57083','playlist'),true);
   assert.equal(validGoozResourceUrl('https://pl.playlist6.space/playlist/57083/other_backend/caxi','57083','playlist'),false);
   for (const bad of [root.replace('https:','http:'),root.replace('hereisman.net','hereisman.net.attacker.test'),
@@ -154,8 +193,11 @@ test('Gooz relays published quality variants with dotted backend names',()=>{
     assert.deepEqual(tokens.map(token=>registeredResource(token)?.resource.identity),variants);
     for (const bad of [variants[0].replace('/57069/','/57068/'),variants[0].replace('caxi-low','caxi-other'),
       variants[0].replace('pl.goozekhar1.space','pl..space'),`${variants[0]}?url=https://example.com`,
-      variants[0].replace('https://pl.playlist5.space/','https://attacker.test/')])
+      variants[0].replace('https://pl.playlist5.space/','https://127.0.0.1/')])
       assert.equal(resource.resolve(bad,'playlist'),null);
+    const rotated=variants[0].replace('https://pl.playlist5.space/','https://pl.whywelove1.space/');
+    assert.equal(resource.resolve(rotated,'playlist')?.identity,rotated);
+    assert.equal(goozResource(rotated,'57069','playlist'),null);
   } finally { revokeSession(owner.sessionId); }
 });
 
@@ -490,7 +532,7 @@ test('lease cleanup, range validation, and browser summaries retain no provider 
   const summary=candidateSummary(candidate);
   assert.equal('locator' in summary,false);
   const playback=PlaybackSchema.parse({session:{id:g.sessionId,gameId:g.gameId,candidateId:candidate.id,generation:0,state:'active',graceEndsAt:null},
-    candidates:[summary]});
+    candidates:[summary],canSwitch:false,selected:summary,selectableCandidateIds:[],display:{kind:'playing'}});
   assert.equal(JSON.stringify(playback).includes('playerId'),false);
   revokeSession(g.sessionId);
 });

@@ -1,9 +1,16 @@
 use scraper::{ElementRef, Html, Selector};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct HtmlDoc(Html);
 
 impl HtmlDoc {
     pub fn parse(body: &str) -> Self {
+        #[cfg(test)]
+        PARSE_COUNT.set(PARSE_COUNT.get() + 1);
         Self(Html::parse_document(body))
     }
 
@@ -31,11 +38,15 @@ pub fn text(element: ElementRef<'_>) -> String {
 }
 
 pub fn text_without_excluded(element: ElementRef<'_>) -> String {
+    text_excluding(element, &["script", "style", "noscript"])
+}
+
+pub(crate) fn text_excluding(element: ElementRef<'_>, tags: &[&str]) -> String {
     let mut result = String::new();
     for node in element.descendants() {
         if let scraper::Node::Text(value) = node.value() {
             let excluded = node.ancestors().any(|parent| {
-                matches!(parent.value(), scraper::Node::Element(tag) if matches!(tag.name(), "script" | "style" | "noscript"))
+                matches!(parent.value(), scraper::Node::Element(tag) if tags.contains(&tag.name()))
             });
             if !excluded {
                 result.push_str(value);

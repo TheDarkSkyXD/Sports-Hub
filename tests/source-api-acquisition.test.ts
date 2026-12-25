@@ -13,6 +13,21 @@ const catalog='https://streamcenter.st/api/matches/football';
 const streams=`https://streamcenter.st/api/stream/iframe/${eventId}`;
 
 
+test('StreamCenter restores a saved event from one current catalog read after restart', async () => {
+  const collector = createFixtureCollector();
+  collector.enqueueFixture({url: catalog, body: JSON.stringify(fixture.matches)});
+  for (let i = 0; i < 2; i++) {
+    collector.enqueueFixture({url: streams, body: JSON.stringify(fixture.streams)});
+    const detail = await collector.readHtml(watch, new AbortController().signal);
+    assert.equal(JSON.parse(detail).event.id, eventId);
+  }
+  assert.deepEqual(collector.fixtureRequests().map(request => request.url), [catalog, streams, streams]);
+  const removed = createFixtureCollector();
+  removed.enqueueFixture({url: catalog, body: '[]'});
+  await assert.rejects(removed.readHtml(watch, new AbortController().signal));
+  assert.deepEqual(removed.fixtureRequests().map(request => request.url), [catalog]);
+});
+
 test('StreamCenter JSON catalog and advertised group produce only the exact ESPN event player',async()=>{
   const collector=createFixtureCollector(),source=SOURCES.find(row=>row.id==='streamcenter');
   assert.ok(source);
@@ -47,6 +62,15 @@ test('StreamCenter API playback rejects authoritative absence and conflicting st
       linkId:'999f2d14-a516-42cc-847d-d9ce8e83e6dd'},new AbortController().signal));
     assert.deepEqual(requests,[catalog,streams]);
   }
+});
+
+test('StreamCenter links the player published on its moved embed host',async()=>{
+  const moved=fixture.streams.map(row=>({...row,embedUrl:row.embedUrl.replace('https://streame.center/','https://streamec.st/')}));
+  const fetcher:typeof fetch=async input=>String(input)===catalog?Response.json(fixture.matches):Response.json(moved);
+  const link=await streamcenterProvider(fetcher).link({provider:'streamcenter',eventId:'401862800',
+    linkId:'999f2d14-a516-42cc-847d-d9ce8e83e6dd'},new AbortController().signal);
+  assert.equal(link.origin,'https://streamec.st');
+  assert.match(link.pathname,/^\/embed\/ch\d+\.php$/);
 });
 
 test('StreamCenter rate limits retain the provider retry interval without opening a page',async()=>{

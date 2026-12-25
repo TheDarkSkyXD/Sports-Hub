@@ -57,4 +57,27 @@ function allowedProjectLink(value,feeds){
   }catch{return false;}
 }
 
-module.exports={installSessionSecurity,allowedProjectLink,registerTrustedUi};
+function feedLinkRequest(value,origin){
+  let url;
+  try{url=new URL(value);}catch{return null;}
+  if(url.origin!==origin||url.pathname!=='/api/feed-link'||url.username||url.password||url.hash||url.searchParams.size!==2||
+    !['gameId','candidateId'].every(key=>{const id=url.searchParams.get(key);return id&&id.length<=100;}))return null;
+  return url;
+}
+
+async function openFeedLink(value,origin,open,request=fetch){
+  const url=feedLinkRequest(value,origin);
+  if(!url)return false;
+  const response=await request(url.href,{redirect:'manual',signal:AbortSignal.timeout(15000)});
+  const location=response.headers.get('location');
+  await response.body?.cancel();
+  if(response.status!==303||!location)throw new Error('Feed link unavailable');
+  const target=new URL(location);
+  if(target.protocol!=='https:'||target.username||target.password||target.port||target.hash||
+    require('node:net').isIP(target.hostname)||!target.hostname.includes('.')||target.hostname.endsWith('.')||
+    /(?:^|\.)(?:localhost|local|internal)$/.test(target.hostname))throw new Error('Unsupported feed link');
+  await open(target.href);
+  return true;
+}
+
+module.exports={installSessionSecurity,allowedProjectLink,registerTrustedUi,feedLinkRequest,openFeedLink};

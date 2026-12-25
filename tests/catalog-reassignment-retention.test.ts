@@ -220,9 +220,10 @@ for (const result of [{ kind: 'playable', proof:{kind:'advancing-video',version:
       run.hold();
       await run.advance(1_800_000);
       assert.equal(run.pending.length, 1);
-      assert.equal((await run.snapshot()).games.find(game => game.gameId === games[0].id)?.workingChoiceCount, 0);
+      assert.equal((await run.snapshot()).games.find(game => game.gameId === games[0].id)?.workingChoiceCount, 1);
       const oldResult = run.pending[0];
       await run.publish(1, games[1]);
+      assert.equal((await run.snapshot()).games.find(game => game.gameId === games[0].id)?.workingChoiceCount ?? 0, 0);
       oldResult(result);
       for (let turn = 0; turn < 50; turn++) await new Promise<void>(resolve => setImmediate(resolve));
       assert.equal((await run.snapshot()).games.find(game => game.gameId === games[0].id)?.workingChoiceCount ?? 0, 0);

@@ -42,7 +42,11 @@
     "diagnostics:football": "node --experimental-strip-types scripts/football-diagnostics.mjs",
     "catalog:college": "node scripts/generate-college-team-catalog.mjs",
     "catalog:college:check": "node scripts/generate-college-team-catalog.mjs --check",
-    "catalog:college:replay": "node --experimental-strip-types scripts/replay-college-team-catalog.mjs"
+    "catalog:college:replay": "node --experimental-strip-types scripts/replay-college-team-catalog.mjs",
+    "catalog:pro": "node scripts/generate-pro-team-catalog.mjs",
+    "catalog:pro:check": "node scripts/generate-pro-team-catalog.mjs --check",
+    "identity:replay": "node --experimental-strip-types scripts/replay-college-team-catalog.mjs",
+    "identity:benchmark": "node --experimental-strip-types scripts/benchmark-identity.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -61,7 +65,7 @@
     "ipaddr.js": "2.5.0",
     "lucide-react": "^1.31.0",
     "mpegts.js": "^1.8.2",
-    "next": "16.4.1",
+    "next": "16.4.6",
     "next-themes": "^0.4.6",
     "radix-ui": "^1.6.7",
     "react": "19.2.6",
@@ -86,7 +90,7 @@
     "electron": "^44.7.2",
     "electron-builder": "^26.15.3",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.4.1",
+    "eslint-config-next": "16.4.6",
     "eslint-plugin-boundaries": "^7.2.0",
     "ffmpeg-static": "^5.3.0",
     "js-yaml": "4.3.2",

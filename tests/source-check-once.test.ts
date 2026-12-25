@@ -86,6 +86,22 @@ function fixture(options: { count?: number; slow?: boolean; secondGame?: boolean
   };
 }
 
+test('a browser feed link looks up only a currently listed feed without opening playback',async()=>{
+  const run=fixture({count:2,allFail:true});
+  try{
+    await run.refresh();
+    const checks=run.calls.length;
+    assert.deepEqual(await run.coordinator.command({kind:'feed-link',gameId:game.id,candidateId:'route-001'}),
+      {kind:'feed-link',locator:{provider:'gooz',playerId:'11'}});
+    for(const [gameId,candidateId] of [[game.id,'missing'],['10002','route-001']])
+      assert.deepEqual(await run.coordinator.command({kind:'feed-link',gameId,candidateId}),{kind:'error',status:404,message:'This feed is no longer listed.'});
+    assert.equal(run.calls.length,checks);
+    run.setVisible(false);await run.refresh(60*60_000);
+    assert.deepEqual(await run.coordinator.command({kind:'feed-link',gameId:game.id,candidateId:'route-001'}),
+      {kind:'error',status:404,message:'This feed is no longer listed.'});
+  }finally{await run.stop();}
+});
+
 test('slow browser choices qualify across the game frontier and remain selectable during rechecks', async () => {
   const run = fixture({ count: 30, slow: true, recoverFailures: true });
   try {
@@ -114,12 +130,13 @@ test('new published choices are discovered while working proof is refreshed at t
     run.setCount(2);
     await run.refresh(30*60_000-30_001);
     assert.equal((await run.snapshot()).games[0].candidates.length, 1);
+    assert.equal(run.calls.length, 1);
     await run.refresh(30*60_000);
     const after = (await run.snapshot()).games[0].candidates;
     assert.equal(after.length, 2);
     assert.deepEqual(before, { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at });
     assert.deepEqual(after.find(row => row.id === 'route-000')?.availability,
-      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 30*60_000 - 30_001 });
+      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 30*60_000 });
     assert.equal(run.calls.length, 3);
   } finally { await run.stop(); }
 });
@@ -156,14 +173,16 @@ test('a returning failed feed retries after its cooldown while a changed locator
     run.setVisible(false);
     await run.refresh(31 * 60_000);
     assert.equal((await run.snapshot()).games.flatMap(row => row.candidates).length, 0);
+    assert.equal(run.calls.length,2,'Unpublished feeds do not receive automatic checks');
     run.setVisible(true);
     await run.refresh(61 * 60_000);
     assert.equal((await run.snapshot()).games[0].candidates.find(row => row.id === 'route-001')?.availability.kind, 'unavailable');
-    assert.equal(run.calls.length, 6, 'returning feeds retry after the earlier maintenance checks');
+    assert.equal(run.calls.length, 4, 'Each returning feed retries once after its cooldown');
+    assert.deepEqual(run.calls.map(row=>row.provider==='gooz'&&row.playerId),['10','11','10','11']);
     run.change();
     await run.refresh(91 * 60_000);
-    assert.equal(run.calls.length, 10);
-    assert.deepEqual(run.calls.slice(6).map(row => row.provider === 'gooz' && row.playerId).sort(), ['10', '11', '20', '21']);
+    assert.equal(run.calls.length, 8);
+    assert.deepEqual(run.calls.slice(4).map(row => row.provider === 'gooz' && row.playerId).sort(), ['10', '11', '20', '21']);
   } finally { await run.stop(); }
 });
 

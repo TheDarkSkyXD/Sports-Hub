@@ -8,10 +8,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Semaphore;
+use tokio::time::{Duration, Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
-use unicode_normalization::UnicodeNormalization;
 
 const DAY: i64 = 86_400_000;
+pub const OPTIONAL_COVERAGE_MS: i64 = 30_000;
 type Result<T> = std::result::Result<T, String>;
 
 fn text(value: &Value) -> Option<&str> {
@@ -209,6 +210,7 @@ pub fn parse_scoreboard(input: &Value, league: League) -> Result<Vec<Game>> {
             League::Nba | League::Wnba | League::Nhl | League::Mlb
         );
         let mut game = json!({"id":if league==League::Nfl{id.to_owned()}else{format!("{}-{id}",league_name(league))},"league":league,"lifecycle":lifecycle,"status":state,"name":text(&event["name"]).filter(|s|!s.is_empty()).map(str::to_owned).unwrap_or_else(||format!("{} at {}",away_team["displayName"].as_str().unwrap(),home_team["displayName"].as_str().unwrap())),"home":scoreboard_team(home,home_team,league),"away":scoreboard_team(away,away_team,league),"detail":detail,"redzone":!no_football&&situation["isRedZone"]==true&&state=="in"});
+        game["eventRef"] = json!({"provider":"espn","league":league,"id":id});
         insert_optional(&mut game, "date", text(&event["date"]));
         insert_optional(&mut game, "season", event["season"]["year"].as_f64());
         if !no_football {
@@ -251,7 +253,9 @@ fn parse_ufc_scoreboard(events: &[Value]) -> Result<Vec<Game>> {
         };
         let status_type = &event["status"]["type"];
         let (state, lifecycle, final_game) = status(status_type);
+        let league = League::Ufc;
         let mut game = json!({"id":format!("ufc-{id}"),"league":"ufc","name":name,"date":date,"combat":{"eventId":id},"status":state,"lifecycle":lifecycle,"detail":if final_game{"Final"}else if lifecycle=="scheduled"{"Scheduled"}else{text(&status_type["shortDetail"]).filter(|s|!s.is_empty()).unwrap_or("Status unavailable")}});
+        game["eventRef"] = json!({"provider":"espn","league":league,"id":id});
         insert_optional(&mut game, "broadcast", broadcast(&event["competitions"][0]));
         games.push(serde_json::from_value(game).map_err(|e| e.to_string())?);
     }
@@ -312,6 +316,8 @@ fn parse_race_scoreboard(events: &[Value], league: League) -> Result<Vec<Game>> 
             let status_type = &competition["status"]["type"];
             let (state, lifecycle, final_game) = status(status_type);
             let mut game = json!({"id":format!("{}-{session_id}",league_name(league)),"league":league,"name":if league==League::F1{format!("{name} · {label}")}else{name.to_owned()},"date":date,"race":{"eventId":id,"sessionId":session_id,"session":session,"round":round},"status":state,"lifecycle":lifecycle,"detail":if final_game{"Final"}else if lifecycle=="scheduled"{"Scheduled"}else{text(&status_type["shortDetail"]).filter(|s|!s.is_empty()).unwrap_or("Status unavailable")}});
+            game["eventRef"] = json!({"provider":"espn","league":league,"id":id});
+            game["sessionRef"] = json!({"provider":"espn","league":league,"id":session_id});
             insert_optional(&mut game["race"], "circuit", circuit);
             insert_optional(&mut game, "season", event["season"]["year"].as_f64());
             insert_optional(&mut game, "broadcast", broadcast(competition));
@@ -376,7 +382,7 @@ impl ScheduleClient {
         Arc::new(Mutex::new(crate::CollectorState {
             registry,
             catalogs: HashMap::new(),
-            sportsfeed_events: HashMap::new(),
+            events: HashMap::new(),
             inflight: HashMap::new(),
             next_request_id: 0,
             resolvers: HashMap::new(),
@@ -871,6 +877,9 @@ pub async fn read_schedule(
     client: Arc<ScheduleClient>,
     progress: impl Fn(ScheduleResult) + Send + Sync,
 ) -> Result<ScheduleResult> {
+    let optional_deadline = Instant::now() + Duration::from_millis(OPTIONAL_COVERAGE_MS as u64);
+    let optional_cancel = cancel.child_token();
+    let _optional_guard = optional_cancel.clone().drop_guard();
     if matches!(
         source.league,
         League::Motogp
@@ -905,7 +914,14 @@ pub async fn read_schedule(
             .map(|d| cache.get(&key_for(d)).cloned())
             .collect::<Vec<_>>()
     };
-    let history_future = fetch_day(&client, &source, &yesterday, 2, now, &cancel);
+    let history_future = async {
+        timeout_at(
+            optional_deadline,
+            fetch_day(&client, &source, &yesterday, 2, now, &optional_cancel),
+        )
+        .await
+        .unwrap_or_else(|_| Err("timeout".into()))
+    };
     tokio::pin!(history_future);
     let current_future = fetch_day(&client, &source, &today, 0, now, &cancel);
     tokio::pin!(current_future);
@@ -923,12 +939,16 @@ pub async fn read_schedule(
     let (mut current, week) = match current_result {
         Ok(current) => current,
         Err(error) => {
-            cancel.cancel();
+            optional_cancel.cancel();
             if history.is_none() {
-                let _ = history_future.as_mut().await;
+                let _ = timeout_at(optional_deadline, history_future.as_mut()).await;
             }
             return Err(error);
         }
+    };
+    let current_observed_at = match &client.transport {
+        HttpBackend::Fixture(_) => now,
+        HttpBackend::Native(_) => Utc::now().timestamp_millis(),
     };
     let history_issue = |history: &Option<Result<Vec<Game>>>| match history {
         None => Some(json!({"kind":"loading","day":yesterday})),
@@ -955,36 +975,44 @@ pub async fn read_schedule(
         &cached_games,
         &mut errors,
     )?;
-    supplement_dates(&client, &source, &mut games, &cancel).await?;
-    normalize_snapshots(&mut current, &mut history, &games);
-    if history.is_none() {
-        if let Some(ready) = futures_util::FutureExt::now_or_never(history_future.as_mut()) {
-            history = Some(ready.map(|(g, _)| g));
-            games = merge_games(
-                history
-                    .as_ref()
-                    .and_then(|h| h.as_ref().ok())
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-                &current,
-                &cached_games,
-                &mut errors,
-            )?;
-            supplement_dates(&client, &source, &mut games, &cancel).await?;
-            normalize_snapshots(&mut current, &mut history, &games);
-        }
+    if history.is_none()
+        && let Some(ready) = futures_util::FutureExt::now_or_never(history_future.as_mut())
+    {
+        history = Some(ready.map(|(g, _)| g));
+        games = merge_games(
+            history
+                .as_ref()
+                .and_then(|h| h.as_ref().ok())
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            &current,
+            &cached_games,
+            &mut errors,
+        )?;
     }
     if cancel.is_cancelled() {
+        optional_cancel.cancel();
+        if history.is_none() {
+            let _ = timeout_at(optional_deadline, history_future.as_mut()).await;
+        }
         return Err("aborted".into());
     }
     progress(ScheduleResult {
         games: games.clone(),
         league: source.league,
-        at: Utc::now().timestamp_millis(),
+        at: current_observed_at,
         week,
         history: history_issue(&history),
         horizon_errors: Vec::new(),
     });
+    if Instant::now() < optional_deadline {
+        let _ = timeout_at(
+            optional_deadline,
+            supplement_dates(&client, &source, &mut games, &optional_cancel),
+        )
+        .await;
+    }
+    normalize_snapshots(&mut current, &mut history, &games);
     let mut future_reads = FuturesUnordered::new();
     let future_limit = Arc::new(Semaphore::new(3));
     for (index, date) in dates.iter().enumerate() {
@@ -993,7 +1021,7 @@ pub async fn read_schedule(
         }
         let client = client.clone();
         let source = source.clone();
-        let cancel = cancel.clone();
+        let cancel = optional_cancel.clone();
         let date = date.clone();
         let permit = future_limit.clone();
         future_reads.push(async move{let _permit=tokio::select!{_ = cancel.cancelled()=>return(index,date,Err("aborted".into())),permit=permit.acquire_owned()=>match permit{Ok(p)=>p,Err(_)=>return(index,date,Err("aborted".into()))}};let result=fetch_day(&client,&source,&date,3,now,&cancel).await.map(|(g,_)|g);(index,date,result)});
@@ -1004,18 +1032,49 @@ pub async fn read_schedule(
         tokio::select! {
             previous=&mut history_future,if history.is_none()=>{
                 history=Some(previous.map(|(games,_)|games));
-                if cancel.is_cancelled(){while future_reads.next().await.is_some(){}return Err("aborted".into());}
+                if cancel.is_cancelled(){break;}
                 let mut progress_errors=Vec::new();
-                let mut progress_games=merge_games(history.as_ref().and_then(|h|h.as_ref().ok()).map(Vec::as_slice).unwrap_or_default(),&current,&cached_games,&mut progress_errors)?;
-                supplement_dates(&client,&source,&mut progress_games,&cancel).await?;
-                normalize_snapshots(&mut current,&mut history,&progress_games);
-                progress(ScheduleResult{games:progress_games,league:source.league,at:Utc::now().timestamp_millis(),week,history:history_issue(&history),horizon_errors:progress_errors});
+                let progress_games=merge_games(history.as_ref().and_then(|h|h.as_ref().ok()).map(Vec::as_slice).unwrap_or_default(),&current,&cached_games,&mut progress_errors)?;
+                progress(ScheduleResult{games:progress_games,league:source.league,at:current_observed_at,week,history:history_issue(&history),horizon_errors:progress_errors});
             }
             result=future_reads.next(),if !future_reads.is_empty()=>if let Some((index,date,result))=result {
-                match result {Ok(games)=>{client.days.lock().insert(key_for(&date),CachedDay{date,games:games.clone(),expires_at:now+300000});refreshed[index]=Some(games);},Err(error)=>{if cancel.is_cancelled(){while future_reads.next().await.is_some(){}if history.is_none(){let _=history_future.as_mut().await;}return Err(error);}failures[index]=Some(format!("{date}:{}",horizon_reason(&error)));}}
+                match result {Ok(games)=>{client.days.lock().insert(key_for(&date),CachedDay{date,games:games.clone(),expires_at:now+300000});refreshed[index]=Some(games);},Err(error)=>{if cancel.is_cancelled(){break;}failures[index]=Some(format!("{date}:{}",horizon_reason(&error)));}}
             },
-            _=cancel.cancelled()=>{while future_reads.next().await.is_some(){}if history.is_none(){let _=history_future.as_mut().await;}return Err("aborted".into());},
+            _=cancel.cancelled()=>{break;},
+            _=tokio::time::sleep_until(optional_deadline)=>{
+                optional_cancel.cancel();
+                if history.is_none() {
+                    history = Some(match futures_util::FutureExt::now_or_never(history_future.as_mut()) {
+                        Some(Ok((games, _))) => Ok(games),
+                        _ => Err("timeout".into()),
+                    });
+                }
+                while let Some(Some((index, date, result))) = futures_util::FutureExt::now_or_never(future_reads.next()) {
+                    if let Ok(games) = result {
+                        client.days.lock().insert(key_for(&date), CachedDay { date, games: games.clone(), expires_at: now + 300000 });
+                        refreshed[index] = Some(games);
+                    }
+                }
+                for (index, date) in dates.iter().enumerate() {
+                    if refreshed[index].is_none() && failures[index].is_none()
+                        && cached[index].as_ref().is_none_or(|entry| entry.expires_at <= now) {
+                        failures[index] = Some(format!("{date}:timeout"));
+                    }
+                }
+                break;
+            },
         }
+    }
+    if cancel.is_cancelled() {
+        optional_cancel.cancel();
+        let _ = timeout_at(optional_deadline, async {
+            while future_reads.next().await.is_some() {}
+            if history.is_none() {
+                let _ = history_future.as_mut().await;
+            }
+        })
+        .await;
+        return Err("aborted".into());
     }
     errors = failures.into_iter().flatten().collect();
     let future = dates
@@ -1038,13 +1097,22 @@ pub async fn read_schedule(
         &future,
         &mut errors,
     )?;
-    supplement_dates(&client, &source, &mut games, &cancel).await?;
+    if Instant::now() < optional_deadline {
+        let _ = timeout_at(
+            optional_deadline,
+            supplement_dates(&client, &source, &mut games, &optional_cancel),
+        )
+        .await;
+    }
+    if cancel.is_cancelled() {
+        return Err("aborted".into());
+    }
     let mut unique = std::collections::HashSet::new();
     errors.retain(|e| unique.insert(e.clone()));
     Ok(ScheduleResult {
         games,
         league: source.league,
-        at: Utc::now().timestamp_millis(),
+        at: current_observed_at,
         week,
         history: history_issue(&history),
         horizon_errors: errors,
@@ -1134,14 +1202,9 @@ pub fn listing_schedule_group(league: League) -> &'static str {
     }
 }
 fn normalized_title(value: &str) -> String {
-    let folded = value
-        .nfkd()
-        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
-        .collect::<String>()
-        .to_lowercase();
-    cached_regex!("[^a-z0-9]+")
+    cached_regex!(r"[^\p{L}\p{M}\p{N}]+")
         .unwrap()
-        .replace_all(&folded, " ")
+        .replace_all(&crate::identity::normalized_text(value), " ")
         .trim()
         .to_owned()
 }
@@ -1211,14 +1274,21 @@ pub fn listing_schedule_from_observations(
                 {
                     return Err("source-schedule-conflicting-event".into());
                 }
-                if games[index]
-                    .wrestling()
-                    .is_some_and(|w| w.ends_at.is_some())
-                    && ends_at.is_none()
-                {
-                    continue;
+                if wrestling {
+                    if let super::model::GameKind::Wrestling { wrestling } = &mut games[index].kind
+                        && let Some(ends) = ends_at
+                    {
+                        wrestling.ends_at =
+                            Some(wrestling.ends_at.map_or(ends, |prior| prior.max(ends)));
+                        if now < ends && games[index].kickoff().is_some_and(|at| at <= now) {
+                            games[index].status = super::model::GameStatus::In;
+                            games[index].lifecycle = GameLifecycle::Live;
+                            games[index].detail = "In progress".into();
+                        }
+                    }
+                } else {
+                    games[index] = game;
                 }
-                games[index] = game;
             } else {
                 games.push(game);
             }
@@ -1283,6 +1353,7 @@ async fn fetch_listing_observations(
     now: i64,
     cancel: CancellationToken,
 ) -> Result<Vec<Observation>> {
+    let mut catalogs = std::collections::HashSet::new();
     let sources = client
         .registry
         .sources()
@@ -1295,10 +1366,15 @@ async fn fetch_listing_observations(
                         .iter()
                         .any(|l| matches!(l, League::Motogp | League::Motorsport))
             } else {
-                matches!(source.id.as_str(), "livesportpro" | "streamed")
-                    || group == "wrestling" && source.id == "ppv"
+                source.id == "livesportpro"
+                    || crate::embed_catalog::endpoint(&source.id).is_some()
+                    || group == "wrestling"
+                        && (source.id == "ppv"
+                            || source.leagues.contains(&League::Wwe)
+                                && matches!(source.family.as_str(), "vipbox" | "wrestling-post"))
             }
         })
+        .filter(|source| catalogs.insert((&source.family, &source.url)))
         .cloned()
         .collect::<Vec<_>>();
     let mut reads = FuturesUnordered::new();
@@ -1523,6 +1599,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn transport_admission_preserves_current_schedule_priority() {
+        let (client, transport) = ScheduleClient::fixture(empty_registry());
+        let cancel = CancellationToken::new();
+        let mut reads = Vec::new();
+        for index in 0..6 {
+            let url = format!(
+                "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=202610{}",
+                20 + index
+            );
+            transport
+                .enqueue_script(
+                    serde_json::from_value(
+                        json!({"url":url,"body":"future","gate":format!("future-{index}")}),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            let client = client.clone();
+            let token = cancel.clone();
+            reads.push(tokio::spawn(async move {
+                client.request(&url, 2, &token, "application/json").await
+            }));
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while client.queue.state.lock().active.len() != 6 || transport.requests().len() < 4 {
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..64 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let current =
+            "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=20261019";
+        transport
+            .enqueue_script(
+                serde_json::from_value(json!({"url":current,"body":"current","gate":"current"}))
+                    .unwrap(),
+            )
+            .unwrap();
+        let owner = client.clone();
+        let token = cancel.clone();
+        reads.push(tokio::spawn(async move {
+            owner.request(current, 0, &token, "application/json").await
+        }));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !client
+                .queue
+                .state
+                .lock()
+                .queued
+                .iter()
+                .any(|request| request.priority == 0)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let before = transport.requests();
+        let first = before[0]
+            .url
+            .rsplit_once("dates=202610")
+            .unwrap()
+            .1
+            .parse::<usize>()
+            .unwrap()
+            - 20;
+        transport.release_gate(&format!("future-{first}"));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while transport.requests().len() <= before.len() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let next = transport.requests()[before.len()].url.clone();
+        cancel.cancel();
+        let mut completed = Vec::new();
+        for read in reads {
+            if let Ok((status, body)) = read.await.unwrap() {
+                completed.push((status, body));
+            }
+        }
+        assert_eq!(completed, vec![(200, b"future".to_vec())]);
+        assert_eq!(next, current);
+    }
+
+    #[tokio::test]
     async fn current_progress_precedes_future_reads_and_future_cache_is_shared() {
         let (client, transport) = ScheduleClient::fixture(empty_registry());
         let now = 1_791_496_800_000;
@@ -1687,6 +1853,29 @@ mod tests {
             parse_membership_group(&duplicate, 2026).unwrap_err(),
             "membership-incomplete"
         );
+    }
+
+    #[test]
+    fn wwe_secondary_publications_keep_primary_kickoff_and_add_end_time() {
+        let source = default_schedules()
+            .into_iter()
+            .find(|source| source.league == League::Wwe)
+            .unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-10-27T02:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let primary:Observation=serde_json::from_value(json!({"id":"primary","sourceId":"livesportpro","url":"https://api.kultsport.com/api/matches/all#raw","title":"WWE Monday Night RAW","league":"wwe","teams":null,"kickoff":1793059200000i64,"rawTime":"","observedAt":now,"parserVersion":1})).unwrap();
+        let mut secondary = primary.clone();
+        secondary.source_id = "strikeout-wwe".into();
+        secondary.kickoff = Some(1793062800000);
+        secondary.ends_at = Some(now + 3600000);
+        let games = listing_schedule_from_observations(&source, now, &[primary, secondary])
+            .unwrap()
+            .games;
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "wwe-7918776731145");
+        assert_eq!(games[0].kickoff(), Some(1793059200000));
+        assert_eq!(games[0].wrestling().unwrap().ends_at, Some(now + 3600000));
     }
 
     #[test]

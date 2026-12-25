@@ -99,13 +99,13 @@ test(`coordinator and native sweeps keep category and ${published?'published':'e
   try{
     await sweep(0);assert.equal(details,1);assert.equal(saved().polling?.unchangedChecks,0);
     await sweep(30);await sweep(60);await sweep(90);assert.equal(details,4);assert.equal(saved().polling?.unchangedChecks,3);
-    assert.equal(saved().nextEligibleAt,clock+(published?30*60_000:5*60*60_000));
-    await sweep(120);assert.equal(details,published?5:4);assert.equal(categoryReads.get('nfl'),5);assert.equal(categoryReads.get('ncaaf'),1);
+    assert.equal(saved().nextEligibleAt,clock+15*60_000);
+    await sweep(120);assert.equal(details,5);assert.equal(categoryReads.get('nfl'),5);assert.equal(categoryReads.get('ncaaf'),1);
     const plan=await coordinator.command({kind:'collector-polling',source:'sportsurge-v2'});assert.equal(plan.kind,'collector-polling');
-    if(plan.kind==='collector-polling')assert.equal(plan.nextSweepAt,start+150*60_000);
+    if(plan.kind==='collector-polling')assert.equal(plan.nextSweepAt,start+135*60_000);
     await coordinator.command({kind:'check-sources',gameIds:[game.id],retry:true});
     const forced=await coordinator.command({kind:'collector-polling',source:'sportsurge-v2'});
     if(forced.kind==='collector-polling')assert.equal(forced.nextSweepAt,clock+1000);
-    await sweep(120+1/60);assert.equal(details,published?6:5);assert.equal(categoryReads.get('nfl'),5);
+    await sweep(120+1/60);assert.equal(details,6);assert.equal(categoryReads.get('nfl'),5);
   }finally{await coordinator.stop();rmSync(dir,{recursive:true,force:true});}
 });

@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 const FIRST_DATE: i64 = 946_684_800_000;
 const LAST_DATE: i64 = 4_102_444_800_000;
 const WEEK: i64 = 7 * 86_400_000;
+pub(crate) const TVAPP_CATALOG: &str = "https://tvapp1.pk/api/matches.json";
 
 fn result(outcome: ListingOutcome, observations: Vec<Observation>) -> ListingResult {
     ListingResult {
@@ -61,13 +62,15 @@ pub(crate) struct Teams {
     pub away: NamedTeam,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum TvappCategory {
+pub(crate) enum TvappCategory {
     AmericanFootball,
     Basketball,
     Hockey,
     Baseball,
+    #[serde(other)]
+    Unsupported,
 }
 
 #[derive(Deserialize)]
@@ -95,77 +98,11 @@ pub(crate) fn catalog_teams(title: &str) -> Option<[String; 2]> {
     }
 }
 
-fn related(left: &str, right: &str) -> bool {
-    static PUNCTUATION: OnceLock<Regex> = OnceLock::new();
-    let punctuation = PUNCTUATION
-        .get_or_init(|| Regex::new(r"[^a-z0-9 ]").expect("fixed punctuation expression"));
-    let clean = |name: &str| normalized(&punctuation.replace_all(&name.to_ascii_lowercase(), " "));
-    let a = clean(left);
-    let b = clean(right);
-    a.contains(&b) || b.contains(&a) || same_unique_college_owner(left, right)
-}
-
-#[derive(Deserialize)]
-struct CollegeAliasEntry {
-    id: String,
-    aliases: Vec<String>,
-}
-
-fn college_alias_owners() -> &'static HashMap<String, Option<String>> {
-    static OWNERS: OnceLock<HashMap<String, Option<String>>> = OnceLock::new();
-    OWNERS.get_or_init(|| {
-        let text = include_str!("../../../lib/football/domain/college-teams.generated.ts");
-        let start = text.find(" = [").expect("generated college catalog array") + 3;
-        let end = text
-            .rfind("];")
-            .expect("generated college catalog terminator")
-            + 1;
-        let entries: Vec<CollegeAliasEntry> =
-            serde_json::from_str(&text[start..end]).expect("generated college catalog JSON array");
-        let mut owners = HashMap::<String, Option<String>>::new();
-        for team in entries {
-            for alias in team.aliases {
-                let name = normalized(&alias.to_lowercase());
-                match owners.get(&name) {
-                    None => {
-                        owners.insert(name, Some(team.id.clone()));
-                    }
-                    Some(Some(owner)) if owner == &team.id => {}
-                    Some(_) => {
-                        owners.insert(name, None);
-                    }
-                }
-            }
-        }
-        owners
-    })
-}
-
-fn same_unique_college_owner(left: &str, right: &str) -> bool {
-    let owners = college_alias_owners();
-    let left = owners.get(&normalized(&left.to_lowercase()));
-    let right = owners.get(&normalized(&right.to_lowercase()));
-    matches!((left, right), (Some(Some(a)), Some(Some(b))) if a == b)
-}
-
-pub(crate) fn preferred_catalog_teams(
+pub(crate) fn catalog_participants(
     title: &str,
     structured: Option<[String; 2]>,
 ) -> Option<[String; 2]> {
-    let titled = catalog_teams(title);
-    let (Some(titled), Some(structured)) = (titled.clone(), structured.clone()) else {
-        return titled.or(structured);
-    };
-    let aligned = (related(&titled[0], &structured[0]) && related(&titled[1], &structured[1]))
-        || (related(&titled[0], &structured[1]) && related(&titled[1], &structured[0]));
-    if !aligned {
-        return None;
-    }
-    if titled.join("").encode_utf16().count() > structured.join("").encode_utf16().count() {
-        Some(titled)
-    } else {
-        Some(structured)
-    }
+    structured.or_else(|| catalog_teams(title))
 }
 
 fn add(
@@ -177,7 +114,10 @@ fn add(
         let previous = &rows[*index];
         let teams_identity =
             |teams: &Option<[String; 2]>| teams.as_ref().map(|pair| pair.join("|"));
-        if previous.title != row.title
+        if previous.sport != row.sport
+            || previous.event_ref != row.event_ref
+            || previous.league != row.league
+            || previous.title != row.title
             || previous.kickoff != row.kickoff
             || previous.url != row.url
             || teams_identity(&previous.teams) != teams_identity(&row.teams)
@@ -192,10 +132,35 @@ fn add(
     true
 }
 
-fn parse_tvapp(source: &ListingSource, body: &str, now: i64) -> ListingResult {
-    let Ok(input) = serde_json::from_str::<Vec<TvappMatch>>(body) else {
-        return invalid();
+pub(crate) fn tvapp_slug(id: &str) -> Option<&str> {
+    let slug = if id.starts_with("ppv-") || id.bytes().all(|byte| byte.is_ascii_digit()) {
+        id
+    } else {
+        let (_, suffix) = id.rsplit_once('-')?;
+        if !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        suffix
     };
+    (!slug.is_empty()
+        && slug.len() <= 120
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then_some(slug)
+}
+
+pub(crate) fn tvapp_batch(sources: &[ListingSource], body: &str, now: i64) -> Vec<ListingResult> {
+    let Ok(input) = serde_json::from_str::<Vec<TvappMatch>>(body) else {
+        return vec![invalid(); sources.len()];
+    };
+    sources
+        .iter()
+        .map(|source| tvapp_rows(source, &input, now))
+        .collect()
+}
+
+fn tvapp_rows(source: &ListingSource, input: &[TvappMatch], now: i64) -> ListingResult {
     let mut observations = Vec::new();
     let mut indices = HashMap::new();
     for event in input {
@@ -216,13 +181,16 @@ fn parse_tvapp(source: &ListingSource, body: &str, now: i64) -> ListingResult {
         ) {
             continue;
         }
-        let category = match source.id.as_str() {
-            "tvapp-nba" => TvappCategory::Basketball,
-            "tvapp-nhl" => TvappCategory::Hockey,
-            "tvapp-mlb" => TvappCategory::Baseball,
-            _ => TvappCategory::AmericanFootball,
+        let (category, sport) = match source.id.as_str() {
+            "tvapp-nba" => (TvappCategory::Basketball, crate::types::Sport::Basketball),
+            "tvapp-nhl" => (TvappCategory::Hockey, crate::types::Sport::Hockey),
+            "tvapp-mlb" => (TvappCategory::Baseball, crate::types::Sport::Baseball),
+            _ => (
+                TvappCategory::AmericanFootball,
+                crate::types::Sport::Football,
+            ),
         };
-        if std::mem::discriminant(&event.category) != std::mem::discriminant(&category) {
+        if event.category != category {
             continue;
         }
         if source.id == "tvapp-nhl"
@@ -237,36 +205,19 @@ fn parse_tvapp(source: &ListingSource, body: &str, now: i64) -> ListingResult {
             continue;
         }
         let title = normalized(&event.title);
-        let structured = event.teams.map(|teams| {
+        let structured = event.teams.as_ref().map(|teams| {
             [
                 teams.home.name.trim().to_string(),
                 teams.away.name.trim().to_string(),
             ]
         });
-        let teams = preferred_catalog_teams(&title, structured);
+        let teams = catalog_participants(&title, structured);
         if teams.is_none() && catalog_teams(&title).is_none() {
             continue;
         }
-        let slug = if event.id.starts_with("ppv-")
-            || event.id.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            event.id.as_str()
-        } else {
-            event
-                .id
-                .rsplit_once('-')
-                .map(|(_, tail)| tail)
-                .filter(|tail| !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()))
-                .unwrap_or("")
-        };
-        if slug.is_empty()
-            || slug.len() > 120
-            || !slug
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        {
+        let Some(slug) = tvapp_slug(&event.id) else {
             return invalid();
-        }
+        };
         let league = match source.id.as_str() {
             "tvapp-mlb" => Some(League::Mlb),
             _ => None,
@@ -286,6 +237,8 @@ fn parse_tvapp(source: &ListingSource, body: &str, now: i64) -> ListingResult {
             raw_time,
             observed_at: now,
             parser_version: 3,
+            sport: Some(sport),
+            event_ref: None,
             legacy_id: None,
             kickoff_lineage: None,
         };
@@ -299,6 +252,7 @@ fn parse_tvapp(source: &ListingSource, body: &str, now: i64) -> ListingResult {
 #[derive(Deserialize)]
 struct PpvCatalog {
     success: bool,
+    timestamp: Option<serde_json::Value>,
     streams: Vec<PpvGroup>,
 }
 
@@ -319,11 +273,30 @@ struct PpvEvent {
     ends_at: Option<serde_json::Value>,
 }
 
-fn parse_ppv(source: &ListingSource, body: &str, now: i64) -> ListingResult {
+fn ppv_teams(title: &str) -> Option<[String; 2]> {
+    let mut pair = catalog_teams(title)?;
+    if title.to_ascii_lowercase().contains(" at ") {
+        pair.swap(0, 1);
+    }
+    Some(pair)
+}
+
+fn parse_ppv(source_id: &str, body: &str, now: i64) -> ListingResult {
     let Ok(catalog) = serde_json::from_str::<PpvCatalog>(body) else {
         return invalid();
     };
     if !catalog.success {
+        return invalid();
+    }
+    let board = source_id == "sportsbite";
+    if board
+        && !catalog
+            .timestamp
+            .as_ref()
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|seconds| seconds.checked_mul(1000))
+            .is_some_and(|at| at > now - 30 * 60_000 && at <= now + 60_000)
+    {
         return invalid();
     }
     let mut categories = HashSet::new();
@@ -408,21 +381,27 @@ fn parse_ppv(source: &ListingSource, body: &str, now: i64) -> ListingResult {
             ) {
                 None
             } else {
-                catalog_teams(&title).map(|pair| {
-                    if title.to_ascii_lowercase().contains(" at ") {
-                        [pair[1].clone(), pair[0].clone()]
-                    } else {
-                        pair
-                    }
-                })
+                ppv_teams(&title)
             };
             let Some(raw_time) = iso(kickoff) else {
                 return invalid();
             };
+            let (id, url) = if board {
+                let key = format!("ppv-{}", event.id);
+                (
+                    format!("{source_id}:{key}"),
+                    format!("https://sportsbite.org/watch/{key}"),
+                )
+            } else {
+                (
+                    format!("{source_id}:{}", event.id),
+                    format!("https://ppv.st/live/{}", event.uri_name),
+                )
+            };
             let row = Observation {
-                id: format!("{}:{}", source.id, event.id),
-                source_id: source.id.clone(),
-                url: format!("https://ppv.st/live/{}", event.uri_name),
+                id,
+                source_id: source_id.to_string(),
+                url,
                 title,
                 teams,
                 league: Some(league),
@@ -436,6 +415,8 @@ fn parse_ppv(source: &ListingSource, body: &str, now: i64) -> ListingResult {
                 raw_time,
                 observed_at: now,
                 parser_version: 2,
+                sport: None,
+                event_ref: None,
                 legacy_id: None,
                 kickoff_lineage: None,
             };
@@ -482,16 +463,17 @@ pub(crate) struct StreamRef {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct StreamedEvent {
+pub(crate) struct LiveSportProEvent {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub category: String,
     pub date: i64,
     pub teams: Option<Teams>,
     pub sources: Vec<StreamRef>,
 }
 
-pub(crate) fn valid_streamed_event(event: &StreamedEvent) -> bool {
+pub(crate) fn valid_livesportpro_event(event: &LiveSportProEvent) -> bool {
     !event.id.is_empty()
         && event.id.len() <= 160
         && !event.title.is_empty()
@@ -507,7 +489,7 @@ pub(crate) fn valid_streamed_event(event: &StreamedEvent) -> bool {
         })
 }
 
-pub(crate) fn valid_streamed_id(id: &str) -> bool {
+pub(crate) fn valid_catalog_event_id(id: &str) -> bool {
     static ID: OnceLock<Regex> = OnceLock::new();
     ID.get_or_init(|| {
         Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$").expect("fixed event ID expression")
@@ -515,14 +497,8 @@ pub(crate) fn valid_streamed_id(id: &str) -> bool {
     .is_match(id)
 }
 
-pub(crate) fn streamed_event_url(source_id: &str, id: &str) -> String {
-    if source_id == "sportsupa" {
-        format!("https://streamed.pk/watch/{id}")
-    } else if source_id == "streamed" {
-        format!("https://streamed.st/watch/{id}")
-    } else {
-        format!("https://api.kultsport.com/api/matches/all#{id}")
-    }
+pub(crate) fn livesportpro_event_url(id: &str) -> String {
+    format!("{}#{id}", crate::livesportpro::CATALOG)
 }
 
 enum CatalogCategory {
@@ -541,11 +517,42 @@ fn normalized_category(category: &str) -> String {
     }
 }
 
+pub(crate) fn catalog_sport(category: &str) -> Option<crate::types::Sport> {
+    use crate::types::Sport;
+    match normalized_category(category).as_str() {
+        "american football" | "football" => Some(Sport::Football),
+        "basketball" => Some(Sport::Basketball),
+        "hockey" | "ice hockey" => Some(Sport::Hockey),
+        "baseball" => Some(Sport::Baseball),
+        "motor-sports" => Some(Sport::Motorsport),
+        "fight" | "ufc" | "boxing" => Some(Sport::Combat),
+        "wrestling" => Some(Sport::Wrestling),
+        _ => None,
+    }
+}
+pub(crate) fn publication_scope(
+    category: &str,
+    title: &str,
+) -> (Option<League>, Option<crate::types::Sport>) {
+    let league = match catalog_category(category) {
+        CatalogCategory::League(league) => Some(league),
+        _ => catalog_league(category, title, ""),
+    };
+    (
+        league,
+        league
+            .map(crate::identity::sport)
+            .or_else(|| catalog_sport(category)),
+    )
+}
+
 fn catalog_category(category: &str) -> CatalogCategory {
     let label = normalized_category(category);
     match label.as_str() {
         "nfl" => CatalogCategory::League(League::Nfl),
-        "ncaaf" | "ncaa football" | "college football" => CatalogCategory::League(League::Ncaaf),
+        "ncaaf" | "ncaa football" | "college football" | "ncaa division 1 football" => {
+            CatalogCategory::League(League::Ncaaf)
+        }
         "nba" => CatalogCategory::League(League::Nba),
         "wnba" => CatalogCategory::League(League::Wnba),
         "nhl" => CatalogCategory::League(League::Nhl),
@@ -557,7 +564,7 @@ fn catalog_category(category: &str) -> CatalogCategory {
     }
 }
 
-pub(crate) fn streamed_league(category: &str, title: &str, id: &str) -> Option<League> {
+pub(crate) fn catalog_league(category: &str, title: &str, id: &str) -> Option<League> {
     let category = normalized_category(category);
     let category = category.as_str();
     if matches!(category, "fight" | "ufc" | "wrestling")
@@ -624,24 +631,59 @@ pub(crate) fn streamed_league(category: &str, title: &str, id: &str) -> Option<L
     }
 }
 
-fn parse_streamed(source: &ListingSource, body: &str, now: i64) -> ListingResult {
-    let Ok(events) = serde_json::from_str::<Vec<StreamedEvent>>(body) else {
+impl LiveSportProEvent {
+    pub(crate) fn publication(&self) -> Option<crate::identity::Publication> {
+        let title = self.title.trim();
+        let league = match catalog_category(&self.category) {
+            CatalogCategory::League(league) => Some(league),
+            _ => catalog_league(&self.category, title, &self.id),
+        };
+        let wrestling = matches!(
+            league,
+            Some(League::Wwe | League::Tna | League::Aew | League::Wrestling)
+        );
+        let mut row = crate::identity::Publication {
+            title: title.to_owned(),
+            category: (!self.category.is_empty()).then(|| self.category.clone()),
+            teams: if wrestling {
+                None
+            } else {
+                self.teams
+                    .as_ref()
+                    .map(|teams| [teams.home.name.clone(), teams.away.name.clone()])
+            },
+            league,
+            sport: if wrestling {
+                Some(crate::types::Sport::Wrestling)
+            } else {
+                catalog_sport(&self.category)
+            },
+            kickoff: Some(self.date),
+            ..Default::default()
+        };
+        crate::livesportpro::identify(self, &mut row)?;
+        Some(row)
+    }
+}
+
+fn parse_livesportpro(source: &ListingSource, body: &str, now: i64) -> ListingResult {
+    let Ok(events) = serde_json::from_str::<Vec<LiveSportProEvent>>(body) else {
         return invalid();
     };
     let mut observations = Vec::new();
     let mut seen = HashMap::<String, (String, i64, Option<[String; 2]>)>::new();
     for event in events {
-        if !valid_streamed_event(&event) {
+        if !valid_livesportpro_event(&event) {
             return invalid();
         }
-        if event.date < FIRST_DATE || event.date > now + WEEK || !valid_streamed_id(&event.id) {
+        if event.date < FIRST_DATE || event.date > now + WEEK || !valid_catalog_event_id(&event.id)
+        {
             continue;
         }
-        let teams = event
-            .teams
-            .as_ref()
-            .map(|teams| [teams.home.name.clone(), teams.away.name.clone()]);
-        let key = (event.title.clone(), event.date, teams.clone());
+        let Some(row) = event.publication() else {
+            continue;
+        };
+        let key = (event.title.clone(), event.date, row.teams.clone());
         if let Some(previous) = seen.get(&event.id) {
             if previous != &key {
                 return invalid();
@@ -649,25 +691,15 @@ fn parse_streamed(source: &ListingSource, body: &str, now: i64) -> ListingResult
             continue;
         }
         seen.insert(event.id.clone(), key);
-        let title = event.title.trim().to_string();
-        let league = match catalog_category(&event.category) {
-            CatalogCategory::Unsupported => continue,
-            CatalogCategory::League(league) => Some(league),
-            CatalogCategory::Matchup => streamed_league(&event.category, &title, &event.id),
-        };
-        let teams = if matches!(
-            league,
-            Some(League::Wwe | League::Tna | League::Aew | League::Wrestling)
-        ) {
-            None
-        } else {
-            teams
-        };
-        if teams.is_none() && league.is_none()
+        if matches!(
+            catalog_category(&event.category),
+            CatalogCategory::Unsupported
+        ) && row.event_ref.is_none()
+            || row.teams.is_none() && row.league.is_none()
             || matches!(
                 normalized_category(&event.category).as_str(),
                 "fight" | "ufc" | "boxing" | "wrestling"
-            ) && league.is_none()
+            ) && row.league.is_none()
         {
             continue;
         }
@@ -677,15 +709,17 @@ fn parse_streamed(source: &ListingSource, body: &str, now: i64) -> ListingResult
         observations.push(Observation {
             id: format!("{}:{}", source.id, event.id),
             source_id: source.id.clone(),
-            url: streamed_event_url(&source.id, &event.id),
-            title,
-            teams,
-            league,
-            kickoff: Some(event.date),
+            url: livesportpro_event_url(&event.id),
+            title: row.title,
+            teams: row.teams,
+            league: row.league,
+            kickoff: row.kickoff,
             ends_at: None,
             raw_time,
             observed_at: now,
             parser_version: 1,
+            sport: row.sport,
+            event_ref: row.event_ref,
             legacy_id: None,
             kickoff_lineage: None,
         });
@@ -737,14 +771,29 @@ struct SportsbiteCatalog {
     days: Vec<SportsbiteDay>,
 }
 
+pub(crate) const SPORTSBITE_BOARD: &str = "https://sportsbite.org/api/board/streams";
+pub(crate) const SPORTSBITE_MATCHES: &str = "https://sportsbite.org/api/forestgump/matches";
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SportsbitePages {
+    pub matches: String,
+    pub board: String,
+}
+
 fn sportsbite_events(catalog: SportsbiteCatalog) -> Option<Vec<SportsbiteEvent>> {
     let mut events = Vec::new();
     for day in catalog.days {
         let _ = day.date;
-        for value in day.events {
+        for mut value in day.events {
             let category = value.get("category")?.as_str()?;
             if matches!(catalog_category(category), CatalogCategory::Unsupported) {
                 continue;
+            }
+            // The site now omits event_key and builds it from the slug unless the row links a PPV event.
+            if value.get("event_key").is_none() && value.pointer("/cross_ids/ppv").is_none() {
+                let slug = value.get("slug").or_else(|| value.get("slug_base"));
+                let key = format!("fg-{}", slug?.as_str()?);
+                value["event_key"] = key.into();
             }
             events.push(serde_json::from_value(value).ok()?);
         }
@@ -753,6 +802,13 @@ fn sportsbite_events(catalog: SportsbiteCatalog) -> Option<Vec<SportsbiteEvent>>
 }
 
 pub(crate) fn sportsbite_event_url(key: &str) -> Option<String> {
+    if let Some(id) = key.strip_prefix("ppv-") {
+        return id
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n > 0 && n.to_string() == id)
+            .map(|_| format!("https://sportsbite.org/watch/{key}"));
+    }
     static KEY: OnceLock<Regex> = OnceLock::new();
     KEY.get_or_init(|| {
         Regex::new(r"^fg-(?:streamed-[a-z0-9]+(?:[-_][a-z0-9]+)*|[a-z0-9]+(?:-[a-z0-9]+)*)$")
@@ -764,7 +820,7 @@ pub(crate) fn sportsbite_event_url(key: &str) -> Option<String> {
 
 fn sportsbite_league(event: &SportsbiteEvent) -> Option<League> {
     if normalized_category(&event.category) != "motor-sports" {
-        return streamed_league(&event.category, &event.title, &event.event_key);
+        return catalog_league(&event.category, &event.title, &event.event_key);
     }
     let title = event.title.to_ascii_lowercase();
     static F1: OnceLock<Regex> = OnceLock::new();
@@ -809,8 +865,24 @@ fn sportsbite_league(event: &SportsbiteEvent) -> Option<League> {
 }
 
 fn parse_sportsbite(body: &str, now: i64) -> ListingResult {
-    let Ok(catalog) = serde_json::from_str::<SportsbiteCatalog>(body) else {
+    let Ok(pages) = serde_json::from_str::<SportsbitePages>(body) else {
+        return parse_sportsbite_page(body, now);
+    };
+    let mut matches = parse_sportsbite_page(&pages.matches, now);
+    let board = parse_ppv("sportsbite", &pages.board, now);
+    matches.observations.extend(board.observations);
+    if matches.observations.is_empty()
+        && (matches.outcome == ListingOutcome::ParserChanged
+            || board.outcome == ListingOutcome::ParserChanged)
+    {
         return invalid();
+    }
+    complete(matches.observations)
+}
+
+fn parse_sportsbite_page(body: &str, now: i64) -> ListingResult {
+    let Ok(catalog) = serde_json::from_str::<SportsbiteCatalog>(body) else {
+        return parse_ppv("sportsbite", body, now);
     };
     static SCRAPE: OnceLock<Regex> = OnceLock::new();
     if !SCRAPE
@@ -885,6 +957,17 @@ fn parse_sportsbite(body: &str, now: i64) -> ListingResult {
             raw_time: event.start,
             observed_at: now,
             parser_version: 1,
+            sport: if league.is_some_and(|l| {
+                matches!(
+                    l,
+                    League::Wwe | League::Tna | League::Aew | League::Wrestling
+                )
+            }) {
+                Some(crate::types::Sport::Wrestling)
+            } else {
+                catalog_sport(&event.category)
+            },
+            event_ref: None,
             legacy_id: None,
             kickoff_lineage: None,
         });
@@ -906,7 +989,7 @@ pub(crate) struct SwacEvent {
     go_live_time: Option<String>,
 }
 
-pub(crate) fn swac_matchup(event: &SwacEvent) -> Option<([String; 2], i64)> {
+pub(crate) fn swac_matchup(event: &SwacEvent) -> Option<([String; 2], i64, i64)> {
     static ID: OnceLock<Regex> = OnceLock::new();
     static TITLE: OnceLock<Regex> = OnceLock::new();
     static TIME: OnceLock<Regex> = OnceLock::new();
@@ -975,6 +1058,7 @@ pub(crate) fn swac_matchup(event: &SwacEvent) -> Option<([String; 2], i64)> {
     Some((
         [title[4].trim().to_string(), title[5].trim().to_string()],
         kickoff,
+        preroll,
     ))
 }
 
@@ -988,7 +1072,7 @@ fn parse_swac(source: &ListingSource, body: &str, now: i64) -> ListingResult {
         let Ok(event) = serde_json::from_value::<SwacEvent>(value) else {
             continue;
         };
-        let Some((teams, kickoff)) = swac_matchup(&event) else {
+        let Some((teams, kickoff, _)) = swac_matchup(&event) else {
             continue;
         };
         if kickoff > now + WEEK || kickoff < now - 12 * 3_600_000 {
@@ -1000,10 +1084,7 @@ fn parse_swac(source: &ListingSource, body: &str, now: i64) -> ListingResult {
         let row = Observation {
             id: format!("{}:{}", source.id, event.id),
             source_id: source.id.clone(),
-            url: format!(
-                "https://tv.swac.org/program-group/e1dbe7ec9a7e686b42b53ab33c3e30e4/program/{}",
-                event.id
-            ),
+            url: crate::http::swac_program_url(&event.id),
             title: format!("{} vs {}", teams[0], teams[1]),
             teams: Some(teams),
             league: Some(League::Ncaaf),
@@ -1012,6 +1093,8 @@ fn parse_swac(source: &ListingSource, body: &str, now: i64) -> ListingResult {
             raw_time,
             observed_at: now,
             parser_version: 1,
+            sport: None,
+            event_ref: None,
             legacy_id: None,
             kickoff_lineage: None,
         };
@@ -1103,6 +1186,12 @@ pub(crate) fn sportsfeed_event_url(team_a: &str, team_b: &str) -> String {
 }
 
 pub(crate) fn sportsfeed_link_id(value: &str) -> Option<String> {
+    if let Some(slug) = value.strip_prefix("https://totalsporteki.skin/") {
+        // Concurrent games share the time suffix, so the matchup is part of the ID.
+        static SLUG: OnceLock<Regex> = OnceLock::new();
+        let pattern = SLUG.get_or_init(|| Regex::new(r"^(?:[a-z0-9]+-)+[0-9]{8,10}$").unwrap());
+        return (slug.len() <= 240 && pattern.is_match(slug)).then(|| slug.to_string());
+    }
     static PATH: OnceLock<Regex> = OnceLock::new();
     let url = url::Url::parse(value).ok()?;
     if url.scheme() != "https"
@@ -1276,6 +1365,8 @@ fn parse_sportsfeed(body: &str, now: i64) -> ListingResult {
                 raw_time: game.match_date.clone(),
                 observed_at: now,
                 parser_version: 1,
+                sport: catalog_sport(category).or_else(|| catalog_sport(&group.name)),
+                event_ref: None,
                 legacy_id: None,
                 kickoff_lineage: None,
             };
@@ -1325,35 +1416,115 @@ pub fn parse_sportsfeed_category(body: &str) -> Result<serde_json::Value, String
     serde_json::to_value(category).map_err(|_| "parser-changed".to_string())
 }
 
-pub fn select_streamed_event(catalog: &str, _variant: &str, id: &str) -> Result<String, String> {
-    let events: Vec<StreamedEvent> =
-        serde_json::from_str(catalog).map_err(|_| "parser-changed".to_string())?;
-    if events.iter().any(|event| !valid_streamed_event(event)) {
-        return Err("parser-changed".to_string());
-    }
-    let mut matches = events
-        .into_iter()
-        .filter(|event| event.id == id && valid_streamed_id(&event.id));
-    let event = matches.next().ok_or_else(|| "parser-changed".to_string())?;
-    if matches.next().is_some() {
-        return Err("parser-changed".to_string());
-    }
-    serde_json::to_string(&event).map_err(|_| "parser-changed".to_string())
+#[derive(Default)]
+pub(crate) struct EventCatalog {
+    events: HashMap<String, Option<String>>,
 }
 
-pub fn select_sportsbite_event(catalog: &str, key: &str) -> Result<String, String> {
-    let parsed: SportsbiteCatalog =
-        serde_json::from_str(catalog).map_err(|_| "parser-changed".to_string())?;
-    let events = sportsbite_events(parsed).ok_or_else(|| "parser-changed".to_string())?;
-    if events.iter().any(|event| !valid_sportsbite_event(event)) {
-        return Err("parser-changed".to_string());
+impl EventCatalog {
+    pub(crate) fn embeds(events: &[crate::embed_catalog::Event]) -> Self {
+        let mut index = Self::default();
+        for event in events {
+            index.add(&event.id, event);
+        }
+        index
     }
-    let mut matches = events.into_iter().filter(|event| event.event_key == key);
-    let event = matches.next().ok_or_else(|| "parser-changed".to_string())?;
-    if matches.next().is_some() {
-        return Err("parser-changed".to_string());
+
+    fn add(&mut self, id: &str, event: &impl Serialize) {
+        self.events
+            .entry(id.to_owned())
+            .and_modify(|prior| *prior = None)
+            .or_insert_with(|| serde_json::to_string(event).ok());
     }
-    serde_json::to_string(&event).map_err(|_| "parser-changed".to_string())
+
+    pub(crate) fn parse(source: &str, body: &str) -> Option<Self> {
+        let mut catalog = Self::default();
+        match source {
+            "rockyvideo" | "streamfree" => {
+                return Some(Self::embeds(&crate::embed_catalog::parse(source, body)?));
+            }
+            "livesportpro" => {
+                for event in serde_json::from_str::<Vec<LiveSportProEvent>>(body).ok()? {
+                    if !valid_livesportpro_event(&event) {
+                        return None;
+                    }
+                    if valid_catalog_event_id(&event.id) {
+                        catalog.add(&event.id, &event);
+                    }
+                }
+            }
+            SPORTSBITE_BOARD => {
+                let board: PpvCatalog = serde_json::from_str(body).ok()?;
+                if !board.success {
+                    return None;
+                }
+                for entry in board.streams.into_iter().flat_map(|group| group.streams) {
+                    let Some(id) = entry["id"].as_i64().filter(|id| *id > 0) else {
+                        continue;
+                    };
+                    let key = format!("ppv-{id}");
+                    if let Some(event) = sportsbite_board_event(entry, &key) {
+                        catalog.add(&key, &event);
+                    } else {
+                        catalog.events.insert(key, None);
+                    }
+                }
+            }
+            "sportsbite" => {
+                let rows = sportsbite_events(serde_json::from_str(body).ok()?)?;
+                for event in rows {
+                    if !valid_sportsbite_event(&event) {
+                        return None;
+                    }
+                    catalog.add(&event.event_key, &event);
+                }
+            }
+            "streamcenter" | "streamcenter-nba" | "streamcenter-nhl" | "streamcenter-mlb" => {
+                for event in streamcenter_catalog(body).ok()? {
+                    catalog.add(&event.id, &event);
+                }
+            }
+            _ => return None,
+        }
+        Some(catalog)
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&str> {
+        self.events.get(id)?.as_deref()
+    }
+}
+
+fn sportsbite_board_event(entry: serde_json::Value, key: &str) -> Option<SportsbiteEvent> {
+    let streams = std::iter::once(&entry)
+        .chain(entry["substreams"].as_array().into_iter().flatten())
+        .filter_map(|stream| {
+            let id = stream["id"].as_i64().filter(|n| *n > 0)?;
+            let url = stream["iframe"]
+                .as_str()
+                .filter(|url| url.starts_with("https://"))?;
+            Some(SportsbiteStream {
+                id: format!("ppv-{id}"),
+                manifest_url: url.to_string(),
+                format: "iframe".to_string(),
+            })
+        })
+        .collect();
+    let event: PpvEvent = serde_json::from_value(entry).ok()?;
+    let kickoff_ms = event.starts_at.checked_mul(1000)?;
+    let title = normalized(&event.name);
+    let teams = ppv_teams(&title).map(|[home, away]| Teams {
+        home: NamedTeam { name: home },
+        away: NamedTeam { name: away },
+    });
+    Some(SportsbiteEvent {
+        event_key: key.to_string(),
+        title,
+        start: iso(kickoff_ms)?,
+        kickoff_ms,
+        category: event.tag,
+        teams,
+        streams,
+    })
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1366,29 +1537,35 @@ pub(crate) struct StreamcenterMatch {
     pub sources: Vec<StreamRef>,
 }
 
+const STREAMCENTER_ROUTES: [(League, &str, &str); 5] = [
+    (League::Ncaaf, "football-college-football", "streamcenter"),
+    (League::Nba, "basketball-nba", "streamcenter-nba"),
+    (League::Wnba, "basketball-wnba", "streamcenter-nba"),
+    (League::Nhl, "hockey-nhl", "streamcenter-nhl"),
+    (League::Mlb, "baseball-mlb", "streamcenter-mlb"),
+];
+
+pub(crate) fn streamcenter_route(league: League) -> Option<(&'static str, &'static str)> {
+    let (_, name, _) = STREAMCENTER_ROUTES
+        .into_iter()
+        .find(|entry| entry.0 == league)?;
+    Some((name, name.split_once('-')?.0))
+}
+
 pub(crate) fn streamcenter_event_identity(id: &str) -> Option<(League, &str, &'static str)> {
-    let found=cached_regex!(r"^event-espn-league-(football-college-football|basketball-nba|basketball-wnba|hockey-nhl|baseball-mlb)-([0-9]{5,12})$").unwrap().captures(id)?;
-    let (league, source) = match &found[1] {
-        "football-college-football" => (League::Ncaaf, "streamcenter"),
-        "basketball-nba" => (League::Nba, "streamcenter-nba"),
-        "basketball-wnba" => (League::Wnba, "streamcenter-nba"),
-        "hockey-nhl" => (League::Nhl, "streamcenter-nhl"),
-        "baseball-mlb" => (League::Mlb, "streamcenter-mlb"),
-        _ => return None,
-    };
-    Some((league, found.get(2)?.as_str(), source))
+    let (name, number) = id.strip_prefix("event-espn-league-")?.rsplit_once('-')?;
+    let (league, _, source) = STREAMCENTER_ROUTES
+        .into_iter()
+        .find(|entry| entry.1 == name)?;
+    ((5..=12).contains(&number.len()) && number.bytes().all(|digit| digit.is_ascii_digit()))
+        .then_some((league, number, source))
 }
 
 pub(crate) fn valid_streamcenter_match(event: &StreamcenterMatch) -> bool {
-    let Some((league, _, _)) = streamcenter_event_identity(&event.id) else {
+    let Some((_, category)) = streamcenter_event_identity(&event.id)
+        .and_then(|(league, _, _)| streamcenter_route(league))
+    else {
         return false;
-    };
-    let category = match league {
-        League::Ncaaf => "football",
-        League::Nba | League::Wnba => "basketball",
-        League::Nhl => "hockey",
-        League::Mlb => "baseball",
-        _ => return false,
     };
     let Some(title_teams) = catalog_teams(&event.title) else {
         return false;
@@ -1451,7 +1628,7 @@ fn parse_streamcenter(source: &ListingSource, body: &str, now: i64) -> ListingRe
     };
     let mut observations = Vec::new();
     for event in events {
-        let Some((league, _, source_id)) = streamcenter_event_identity(&event.id) else {
+        let Some((league, event_id, source_id)) = streamcenter_event_identity(&event.id) else {
             return invalid();
         };
         if source_id != source.id || !source.leagues.contains(&league) {
@@ -1469,6 +1646,11 @@ fn parse_streamcenter(source: &ListingSource, body: &str, now: i64) -> ListingRe
             raw_time: iso(event.date).unwrap_or_default(),
             observed_at: now,
             parser_version: 3,
+            sport: None,
+            event_ref: Some(crate::types::ProviderEventRef::Espn {
+                league,
+                id: event_id.into(),
+            }),
             legacy_id: None,
             kickoff_lineage: None,
         });
@@ -1486,7 +1668,198 @@ pub(crate) fn select_streamcenter_event(body: &str, id: &str) -> Result<Streamce
     Ok(event)
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct PiratecatGame {
+    #[serde(deserialize_with = "piratecat_id")]
+    pub id: String,
+    pub home_team: String,
+    pub away_team: String,
+    pub game_date: String,
+    pub sport_name: String,
+    pub status: String,
+    pub home_streams: Vec<serde_json::Value>,
+    pub away_streams: Vec<serde_json::Value>,
+}
+
+fn piratecat_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Text(String),
+        Number(u64),
+    }
+    match Id::deserialize(input)? {
+        Id::Text(id) => Ok(id),
+        Id::Number(id) if id <= 9_007_199_254_740_991 => Ok(id.to_string()),
+        Id::Number(_) => Err(serde::de::Error::custom("unsafe numeric event ID")),
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct PiratecatSchedule {
+    pub date: String,
+    pub games: Vec<PiratecatGame>,
+}
+
+pub(crate) const PIRATECAT_LISTING: &str =
+    "https://piratecat.store/api_schedule.php?action=get_schedule";
+
+pub(crate) fn piratecat_event_url(date: &str) -> String {
+    format!("{PIRATECAT_LISTING}&date={date}")
+}
+
+pub(crate) fn piratecat_source_dates(now: i64) -> Option<Vec<String>> {
+    let window = crate::pipeline::domain::feed_window(now)?;
+    let start = NaiveDate::parse_from_str(&window.days[0], "%Y-%m-%d").ok()?;
+    let end = NaiveDate::parse_from_str(&window.days[1], "%Y-%m-%d")
+        .ok()?
+        .succ_opt()?;
+    let first = Chicago
+        .from_local_datetime(&start.and_hms_opt(0, 0, 0)?)
+        .single()?
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    let last = (Chicago
+        .from_local_datetime(&end.and_hms_opt(0, 0, 0)?)
+        .single()?
+        - chrono::Duration::milliseconds(1))
+    .with_timezone(&chrono_tz::America::New_York)
+    .date_naive();
+    Some(
+        (0..=last.signed_duration_since(first).num_days())
+            .map(|offset| {
+                (first + chrono::Duration::days(offset))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn piratecat_player_url(value: &str, key: &str) -> Option<(String, u32)> {
+    let number = key.strip_prefix("ch")?.parse::<u32>().ok()?;
+    if !(1..=100).contains(&number) || key != format!("ch{number:02}") {
+        return None;
+    }
+    let absolute = if value.starts_with('/') {
+        format!("https://piratecat.store{value}")
+    } else {
+        value.into()
+    };
+    if absolute.len() > 160 {
+        return None;
+    }
+    static PLAYER: OnceLock<Regex> = OnceLock::new();
+    let captures = PLAYER.get_or_init(|| Regex::new(r"^https://piratecat\.store/smartplayer\.php\?hd=[a-z0-9]+(?:-[a-z0-9]+)*=(ch[0-9]{2,3})$").unwrap()).captures(&absolute)?;
+    (captures.get(1)?.as_str() == key).then_some((absolute, number))
+}
+
+pub(crate) fn piratecat_kickoff(value: &str) -> Option<i64> {
+    let local = NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").ok()?;
+    if local.format("%Y-%m-%d %H:%M:%S").to_string() != value {
+        return None;
+    }
+    chrono_tz::America::New_York
+        .from_local_datetime(&local)
+        .single()
+        .map(|at| at.timestamp_millis())
+}
+
+impl PiratecatGame {
+    pub(crate) fn league(&self) -> Option<League> {
+        match self.sport_name.as_str() {
+            "NFL" => Some(League::Nfl),
+            "NBA" => Some(League::Nba),
+            "NHL" => Some(League::Nhl),
+            "MLB" => Some(League::Mlb),
+            _ => None,
+        }
+    }
+    pub(crate) fn observation(&self, date: &str, now: i64) -> Option<Observation> {
+        let league = self.league()?;
+        Some(Observation {
+            id: format!("piratecat:{date}:{}", self.id),
+            source_id: "piratecat".into(),
+            url: piratecat_event_url(date),
+            title: format!("{} at {}", self.away_team, self.home_team),
+            teams: Some([self.home_team.clone(), self.away_team.clone()]),
+            league: Some(league),
+            kickoff: Some(piratecat_kickoff(&self.game_date)?),
+            ends_at: None,
+            raw_time: self.game_date.clone(),
+            observed_at: now,
+            parser_version: 2,
+            sport: Some(crate::identity::sport(league)),
+            event_ref: None,
+            legacy_id: None,
+            kickoff_lineage: None,
+        })
+    }
+}
+
+pub(crate) fn piratecat_schedule(body: &str) -> Result<PiratecatSchedule, String> {
+    let schedule: PiratecatSchedule = serde_json::from_str(body).map_err(|_| "parser-changed")?;
+    let date =
+        NaiveDate::parse_from_str(&schedule.date, "%Y-%m-%d").map_err(|_| "parser-changed")?;
+    if date.format("%Y-%m-%d").to_string() != schedule.date || schedule.games.len() > 300 {
+        return Err("parser-changed".into());
+    }
+    let mut ids = HashSet::new();
+    for game in &schedule.games {
+        if !(1..=20).contains(&game.id.len())
+            || !game.id.bytes().all(|b| b.is_ascii_digit())
+            || !ids.insert(&game.id)
+            || game.home_team.trim().is_empty()
+            || game.away_team.trim().is_empty()
+            || game.home_team.len() > 120
+            || game.away_team.len() > 120
+            || !game.game_date.starts_with(&format!("{} ", schedule.date))
+            || piratecat_kickoff(&game.game_date).is_none()
+            || game.home_streams.len() > 100
+            || game.away_streams.len() > 100
+        {
+            return Err("parser-changed".into());
+        }
+    }
+    Ok(schedule)
+}
+
+fn parse_piratecat(body: &str, now: i64) -> ListingResult {
+    let bodies = if let Ok(input) = serde_json::from_str::<Vec<serde_json::Value>>(body) {
+        input
+    } else if let Ok(input) = serde_json::from_str::<serde_json::Value>(body) {
+        vec![input]
+    } else {
+        return invalid();
+    };
+    let mut dates = HashSet::new();
+    let mut observations = Vec::new();
+    for body in bodies {
+        let Ok(schedule) = piratecat_schedule(&body.to_string()) else {
+            return invalid();
+        };
+        if !dates.insert(schedule.date.clone()) {
+            return invalid();
+        }
+        for event in schedule.games {
+            if let Some(row) = event.observation(&schedule.date, now) {
+                observations.push(row);
+            }
+        }
+    }
+    complete(observations)
+}
+
 pub fn parse_json(source: &ListingSource, body: &str, now: i64) -> Option<ListingResult> {
+    if body.trim_start().starts_with('{')
+        && (source.id == "nflstreams"
+            || matches!(source.family.as_str(), "vipbox" | "wrestling-post"))
+    {
+        return Some(crate::source_api::parse_listing(source, body, now));
+    }
+    if source.id == "trend48" && body.trim_start().starts_with('[') {
+        return Some(crate::source_api::trend_listing(source, body, now));
+    }
     match source.family.as_str() {
         "streamcenter" if source.url.contains("/api/matches/") => {
             Some(parse_streamcenter(source, body, now))
@@ -1494,11 +1867,14 @@ pub fn parse_json(source: &ListingSource, body: &str, now: i64) -> Option<Listin
         "wordpress" if body.trim_start().starts_with('{') => {
             Some(crate::published::wordpress(source, body, now))
         }
-        "tvapp" => Some(parse_tvapp(source, body, now)),
-        "ppv" => Some(parse_ppv(source, body, now)),
-        "streamed" | "livesportpro" => Some(parse_streamed(source, body, now)),
+        "tvapp" => tvapp_batch(std::slice::from_ref(source), body, now).pop(),
+        "ppv" => Some(parse_ppv(&source.id, body, now)),
+        "rockyvideo" | "streamfree" => crate::embed_catalog::parse(&source.id, body)
+            .map(|events| crate::embed_catalog::into_listing(&source.id, events, now)),
+        "livesportpro" => Some(parse_livesportpro(source, body, now)),
         "sportsbite" => Some(parse_sportsbite(body, now)),
         "sportsfeed24" => Some(parse_sportsfeed(body, now)),
+        "piratecat" => Some(parse_piratecat(body, now)),
         "swac" => Some(parse_swac(source, body, now)),
         _ => None,
     }
@@ -1544,6 +1920,58 @@ mod tests {
         assert_eq!(post.kickoff, None);
     }
 
+    #[test]
+    fn tvapp_mixed_catalog_keeps_each_sources_category() {
+        let registry =
+            SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                .unwrap();
+        let body = serde_json::json!([
+            {"id":"32251","title":"Grand Slam of Darts | Day 2, Session 1","category":"darts","date":1_794_747_600_000_i64,"sources":[{"source":"ultra","id":"32251"},{"source":"nova","id":"32251","urls":["https://taifood-blog.asia/embed/grand-slam-of-darts--day-2-session-1-32251"]}]},
+            {"id":"32003","title":"Ole Miss Rebels vs Oklahoma Sooners","category":"american-football","date":1_794_765_600_000_i64,"sources":[{"source":"ultra","id":"32003"},{"source":"nova","id":"32003","urls":["https://taifood-blog.asia/embed/cfb/2026-11-14/miss-ou"]}]},
+            {"id":"32183","title":"Indiana Pacers vs Philadelphia 76ers","category":"basketball","date":1_794_765_600_000_i64,"sources":[{"source":"ultra","id":"32183"},{"source":"nova","id":"32183","urls":["https://taifood-blog.asia/embed/nba/2026-11-15/ind-phi"]}]},
+            {"id":"32226","title":"Edmonton Oilers vs Philadelphia Flyers","category":"hockey","date":1_794_789_000_000_i64,"sources":[{"source":"ultra","id":"32226"},{"source":"nova","id":"32226","urls":["https://taifood-blog.asia/embed/nhl/2026-11-15/edm-phi"]}]}
+        ])
+        .to_string();
+        let at = 1_794_744_000_000;
+        for (id, expected) in [
+            (
+                "tvapp",
+                Some((
+                    "https://tvapp1.pk/watch/32003",
+                    ["Ole Miss Rebels", "Oklahoma Sooners"],
+                )),
+            ),
+            (
+                "tvapp-nba",
+                Some((
+                    "https://tvapp1.pk/watch/32183",
+                    ["Indiana Pacers", "Philadelphia 76ers"],
+                )),
+            ),
+            (
+                "tvapp-nhl",
+                Some((
+                    "https://tvapp1.pk/watch/32226",
+                    ["Edmonton Oilers", "Philadelphia Flyers"],
+                )),
+            ),
+            ("tvapp-mlb", None),
+        ] {
+            let source = registry.get(id).unwrap();
+            assert_eq!(source.url, TVAPP_CATALOG, "{id}");
+            let result = parse_json(source, &body, at).unwrap();
+            match expected {
+                Some((url, teams)) => {
+                    assert_eq!(result.outcome, ListingOutcome::Parsed, "{id}");
+                    assert_eq!(result.observations.len(), 1, "{id}");
+                    assert_eq!(result.observations[0].url, url);
+                    assert_eq!(result.observations[0].teams, Some(teams.map(String::from)));
+                }
+                None => assert_eq!(result.outcome, ListingOutcome::Empty, "{id}"),
+            }
+        }
+    }
+
     fn wrestling_source(id: &str, family: &str) -> ListingSource {
         serde_json::from_value(serde_json::json!({
             "id": id,
@@ -1555,31 +1983,8 @@ mod tests {
     }
 
     #[test]
-    fn streamed_and_livesportpro_accept_dated_teamless_wrestling() {
+    fn livesportpro_accepts_dated_teamless_wrestling() {
         let at = 1_791_590_400_000;
-        let body = serde_json::json!([{
-            "id":"ppv-wwe-friday-night-smackdown",
-            "title":"WWE Friday Night Smackdown",
-            "category":"fight",
-            "date":at,
-            "sources":[{"source":"admin","id":"ppv-wwe-friday-night-smackdown"}]
-        }]);
-        let streamed = parse_json(
-            &wrestling_source("streamed", "streamed"),
-            &body.to_string(),
-            at,
-        )
-        .unwrap();
-        assert_eq!(streamed.outcome, ListingOutcome::Parsed);
-        assert_eq!(streamed.observations.len(), 1);
-        let row = &streamed.observations[0];
-        assert_eq!(row.league, Some(League::Wwe));
-        assert_eq!(row.teams, None);
-        assert_eq!(
-            row.url,
-            "https://streamed.st/watch/ppv-wwe-friday-night-smackdown"
-        );
-
         let lsp_body = serde_json::json!([{
             "id":"ppv-wwe-friday-night-smackdown",
             "title":"WWE Friday Night Smackdown",
@@ -1615,7 +2020,7 @@ mod tests {
             {"id":"undated","title":"WWE NXT","category":"wrestling","date":0,"sources":[]}
         ]);
         let result = parse_json(
-            &wrestling_source("streamed", "streamed"),
+            &wrestling_source("livesportpro", "livesportpro"),
             &events.to_string(),
             at,
         )
@@ -1708,7 +2113,6 @@ mod tests {
             "tvapp-malformed",
             "ppv",
             "swac",
-            "streamed",
             "livesportpro",
             "sportsbite",
             "sportsfeed24",
@@ -1736,8 +2140,22 @@ mod tests {
 
     #[test]
     fn college_aliases_use_one_unique_team_owner() {
-        assert!(same_unique_college_owner("Auburn", "Auburn Tigers"));
-        assert!(!same_unique_college_owner("Auburn", "Troy Trojans"));
+        let expected = crate::types::ExpectedMatchup {
+            league: League::Ncaaf,
+            teams: ["Auburn Tigers".into(), "Troy Trojans".into()],
+            kickoff: None,
+        };
+        assert_eq!(
+            crate::identity::compare_legacy_matchup(&expected, "Auburn vs Troy Trojans"),
+            crate::identity::Comparison::Matches
+        );
+        assert_eq!(
+            catalog_participants(
+                "Auburn vs Troy Trojans",
+                Some(["Troy Trojans".into(), "Alabama Crimson Tide".into()])
+            ),
+            Some(["Troy Trojans".into(), "Alabama Crimson Tide".into()])
+        );
     }
 
     #[test]
@@ -1747,35 +2165,42 @@ mod tests {
         ))
         .unwrap();
         let input = golden["inputs"]["cases"].as_array().unwrap();
-        let streamed = input.iter().find(|item| item["id"] == "streamed").unwrap();
-        let catalog = streamed["body"].as_str().unwrap();
+        let live = input
+            .iter()
+            .find(|item| item["id"] == "livesportpro")
+            .unwrap();
+        let catalog = live["body"].as_str().unwrap();
         let id = "buffalo-sabres-vs-dallas-stars-2591545";
-        let selected: serde_json::Value =
-            serde_json::from_str(&select_streamed_event(catalog, "streamed", id).unwrap()).unwrap();
+        let selected: serde_json::Value = serde_json::from_str(
+            EventCatalog::parse("livesportpro", catalog)
+                .unwrap()
+                .get(id)
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(selected["id"], id);
-        assert_eq!(selected["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(selected["sources"].as_array().unwrap().len(), 3);
         assert!(selected.get("poster").is_none());
         let mut rows: Vec<serde_json::Value> = serde_json::from_str(catalog).unwrap();
         rows.push(rows[0].clone());
         assert!(
-            select_streamed_event(&serde_json::to_string(&rows).unwrap(), "streamed", id).is_err()
+            EventCatalog::parse("livesportpro", &serde_json::to_string(&rows).unwrap())
+                .unwrap()
+                .get(id)
+                .is_none()
         );
 
         let bite = input
             .iter()
             .find(|item| item["id"] == "sportsbite")
             .unwrap();
-        let selected: serde_json::Value = serde_json::from_str(
-            &select_sportsbite_event(
-                bite["body"].as_str().unwrap(),
-                "fg-buffalo-sabres-vs-dallas-stars",
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let catalog = EventCatalog::parse("sportsbite", bite["body"].as_str().unwrap()).unwrap();
+        let selected: serde_json::Value =
+            serde_json::from_str(catalog.get("fg-buffalo-sabres-vs-dallas-stars").unwrap())
+                .unwrap();
         assert_eq!(selected["title"], "Buffalo Sabres vs Dallas Stars");
         assert!(selected.get("poster").is_none());
-        assert!(select_sportsbite_event(bite["body"].as_str().unwrap(), "missing").is_err());
+        assert!(catalog.get("missing").is_none());
 
         let feed = input
             .iter()

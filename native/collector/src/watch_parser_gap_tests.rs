@@ -247,3 +247,78 @@ fn watch_gap_lsp_wrong_event_is_rejected_and_all_failed_stays_failed() {
         matches!(resolver.advance(vec![Err(ResolveFailure{name:"Error".into(),message:"http-503".into(),read_error_id:Some(1)})]),ResolveAction::Failed{error}if error.message=="http-503")
     );
 }
+
+const ST_EMPTY_BOARD: &str = r#"<main class="wrap"><h1 class="ttl teal">MLB Streams and Schedule</h1>
+<div class="board-bar"><span class="board-day">Upcoming</span><span class="board-n">0 games listed</span></div>
+<div class="board" id="board">
+<div class="empty"><strong>No upcoming MLB events right now.</strong> A fixture appears here once a broadcast for it is confirmed. The other 10 sports are in the bar above.</div>
+<div class="search-empty" id="searchEmpty">No games match that search.</div>
+</div></main>"#;
+
+#[test]
+fn watch_gap_st_empty_board_is_empty() {
+    let registry = registry();
+    for id in [
+        "methstreams-mlb",
+        "crackstreams-mlb",
+        "methstreams-fight",
+        "crackstreams-fight",
+    ] {
+        let source = registry.get(id).unwrap();
+        let parse = |body: &str| {
+            parse_html(source, body, 1794744000000, &registry)
+                .unwrap()
+                .outcome
+        };
+        assert_eq!(parse(ST_EMPTY_BOARD), ListingOutcome::Empty, "{id}");
+        for changed in [
+            ST_EMPTY_BOARD.replace("0 games listed", "3 games listed"),
+            ST_EMPTY_BOARD.replace(r#"class="empty""#, r#"class="notice""#),
+        ] {
+            assert_eq!(parse(&changed), ListingOutcome::ParserChanged, "{id}");
+        }
+    }
+}
+
+#[test]
+fn watch_gap_st_hockey_reads_category_sections() {
+    let registry = registry();
+    let body = r#"<section class="lg" id="g-247"><div class="lg-rows"><a class="ev ev-plain" href="/event/nhl-network-m" title="NHL Network Live Channel"><span class="ev-t">NHL Network Live Channel</span><span class="ev-mid"><span class="ev-chip">24/7</span></span></a></div></section>
+<section class="lg" id="g-cat-nhl-20261115"><div class="lg-rows"><a class="ev ev-plain" href="/event/m-edmonton-oilers-vs-philadelphia-flyers-1116" title="Edmonton Oilers vs Philadelphia Flyers" data-start="1794789000"><span class="ev-ic"><img src="/logos/nhl.svg" alt="NHL"></span><span class="ev-t">Edmonton Oilers vs Philadelphia Flyers</span><span class="ev-mid"><time class="ko" datetime="2026-11-16T00:30:00Z" data-utc="2026-11-16T00:30:00Z">00:30 UTC</time></span><span class="ev-w"><span>Watch</span><i>&rarr;</i></span></a></div></section>"#;
+    for id in ["methstreams-nhl", "crackstreams-nhl"] {
+        let result = parse_html(registry.get(id).unwrap(), body, 1794744000000, &registry).unwrap();
+        assert_eq!(result.outcome, ListingOutcome::Parsed, "{id}");
+        assert_eq!(result.observations.len(), 1, "{id}");
+        let row = &result.observations[0];
+        assert_eq!(row.league, Some(crate::types::League::Nhl));
+        assert_eq!(
+            row.teams,
+            Some(["Edmonton Oilers".into(), "Philadelphia Flyers".into()])
+        );
+        assert_eq!(row.kickoff, Some(1794789000000));
+    }
+}
+
+#[test]
+fn watch_gap_buffstreams_reskinned_motorsports_page_is_read() {
+    let registry = registry();
+    let source = registry.get("buffstreams-f1").unwrap();
+    let channel = r#"<section class="cg" id="g-247"><div class="cg-rows"><a class="gm gm-plain" href="/event/rally-tv-m" title="Rally TV Live Channel"><span class="gm-t">Rally TV Live Channel</span><span class="gm-mid"><span class="gm-chip">24/7</span></span></a></div></section>"#;
+    let empty =
+        format!(r#"<h1 class="tab-h1">F1 Streams: Yesterday, Today and Tomorrow</h1>{channel}"#);
+    let parse = |body: &str| parse_html(source, body, 1794744000000, &registry).unwrap();
+    assert_eq!(parse(&empty).outcome, ListingOutcome::Empty);
+    assert_eq!(
+        parse(&empty.replace("gm-chip", "gm-tag")).outcome,
+        ListingOutcome::ParserChanged
+    );
+    let race = format!(
+        r#"{empty}<section class="cg" id="g-cat-f1-20261121"><a class="gm gm-plain" href="/event/las-vegas-grand-prix" title="Las Vegas Grand Prix" data-start="1795748400"><span class="gm-t">Las Vegas Grand Prix</span></a></section>"#
+    );
+    let result = parse(&race);
+    assert_eq!(result.outcome, ListingOutcome::Parsed);
+    assert_eq!(
+        result.observations[0].league,
+        Some(crate::types::League::F1)
+    );
+}

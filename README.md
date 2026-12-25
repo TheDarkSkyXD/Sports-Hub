@@ -48,7 +48,7 @@ This repository is **Sports-Hub**; **Sunday Room** is the application. It runs l
 
 ### Requirements
 
-- **Node.js 24.6 or newer**, with npm. The pipeline uses Node's SQLite, TypeScript runtime support, and system certificate trust.
+- **Node.js 24.6 or newer**, with npm. Node runs the app server and loads the Rust collector. Rust manages the pipeline’s SQLite connection.
 - **Rust 1.93.1 or newer** with Cargo to build the source collector. Windows source builds also need the Visual Studio C++ build tools. Installed releases bundle the addon and need no Rust installation.
 - **Git** to clone the repository.
 - An internet connection for game data, provider pages, and video.
@@ -132,9 +132,9 @@ Shortcuts apply while the room interface has keyboard focus. They are suspended 
 ```mermaid
 flowchart TD
     UI["Sunday Room · React interface"] --> Games["GET /api/games"]
-    Games --> Pipeline["App-owned football worker and SQLite"]
+    Games --> Pipeline["Rust pipeline and SQLite"]
     Pipeline --> Scores["ESPN NFL, FBS, and FCS schedules"]
-    Pipeline --> Directory["Rust collection for 47 registered discovery sources"]
+    Pipeline --> Directory["Provider catalogs and per-game listings"]
     UI --> Resolve["GET /api/playback?game=ID"]
     Resolve --> Session["Independent playback session"]
     Session --> Pipeline
@@ -146,9 +146,10 @@ flowchart TD
 ### Data and source resolution
 
 - ESPN supplies NFL, FBS, and FCS schedules. The pipeline merges overlapping college events by ESPN ID and records season-specific team membership separately.
-- The [source registry](lib/football/adapters/sources.ts) accounts for 17 discovery URLs. Automatic matching requires both teams and compatible kickoff evidence. Ambiguous, stale, and unmatched listings stay in internal diagnostics.
+- The [source registry](lib/football/source-registry.json) lists providers, catalog URLs, and league coverage. Rust matches events by sport, teams, start time, and provider IDs when available. Ambiguous matches and conflicting dates stay in diagnostics.
+- [RockyVideo](https://rockyvideo.st/) and [StreamFree](https://strmfree.pk/api) supply independent event catalogs. See the [Rust pipeline guide](docs/rust-pipeline.md) for collection and playback checks.
 - The worker refreshes schedules independently of the visible room. On an outage, it keeps bounded last-good data with a stale warning and prevents unsafe new associations.
-- Playback uses stable candidate and session IDs. Supported media plays through the existing custom player. A fetched listing is not evidence of playable video, and sources without a compatible resolver remain unavailable.
+- Each game keeps separate counts for listings, compatible players, and working feeds. Playback verification requires advancing video. Players that share a verified route count once.
 - The local relay validates provider addresses and scopes media access to the selected session and stream generation. Recovery first refreshes a locator, then tries another eligible candidate within a bounded budget.
 - ESPN alone supplies scores and final-game state. Provider failures never mark a game finished.
 

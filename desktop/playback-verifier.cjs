@@ -2,8 +2,9 @@ const {BrowserWindow}=require('electron');
 const {randomUUID}=require('node:crypto');
 const verificationPolicy=require('../lib/playback/verification-policy.json');
 const path=require('node:path');
+const {targetTraceId}=require('./playback-diagnostics.cjs');
 
-function createPlaybackVerifier({pageOrigin,streamOrigin,registerHost}={}){
+function createPlaybackVerifier({pageOrigin,streamOrigin,registerHost,diagnostics}={}){
   for(const value of [pageOrigin,streamOrigin])
     if(value!==undefined&&!/^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(value))
       throw new Error('Invalid verifier origin');
@@ -65,6 +66,7 @@ function createPlaybackVerifier({pageOrigin,streamOrigin,registerHost}={}){
       active.size>=verificationPolicy.concurrency)return null;
     clearTimeout(idleTimer);
     const id=randomUUID();
+    const diagnostic=diagnostics?.begin('decode',targetTraceId(target));
     let settled=false;
     let canceling=false;
     let cancelTimer=null;
@@ -73,6 +75,7 @@ function createPlaybackVerifier({pageOrigin,streamOrigin,registerHost}={}){
     const finish=value=>{
       if(settled)return;
       settled=true;
+      diagnostic?.finish(value);
       clearTimeout(cancelTimer);
       signal.removeEventListener('abort',cancel);
       active.delete(id);
@@ -95,7 +98,7 @@ function createPlaybackVerifier({pageOrigin,streamOrigin,registerHost}={}){
       void owned.webContents.executeJavaScript(`window.__sundayVerify?.cancel(${JSON.stringify(id)})`)
         .then(()=>finish(canceled),discard);
     };
-    const job={id,cancel,target,window:null};
+    const job={id,cancel,target,result,window:null};
     active.set(id,job);
     signal.addEventListener('abort',cancel,{once:true});
     void ready().then(owned=>{
@@ -107,7 +110,12 @@ function createPlaybackVerifier({pageOrigin,streamOrigin,registerHost}={}){
     },()=>finish({kind:'deferred',reason:'upstream',phase:'resolution',retryAfterMs:30000}));
     return {result,cancel};
   }
-  return {configure,verify,stop};
+  async function revoke(sessionId,generation){
+    const jobs=[...active.values()].filter(job=>job.target.sessionId===sessionId&&job.target.generation===generation);
+    for(const job of jobs)job.cancel();
+    await Promise.all(jobs.map(job=>job.result));
+  }
+  return {configure,verify,revoke,stop};
 }
 
 module.exports={createPlaybackVerifier};

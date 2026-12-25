@@ -10,19 +10,21 @@ type Props = {
   selectedCandidateId?: string;
   onSelect?: (candidateId: string) => void;
   onSwitch?: () => void;
+  canSwitch?: boolean;
+  selectableCandidateIds?: readonly string[];
   disabled?: boolean;
 };
 
-export function ServerControls({candidates,selectedCandidateId,onSelect,onSwitch,disabled=false}:Props) {
+export function ServerControls({candidates,selectedCandidateId,onSelect,onSwitch,canSwitch=false,selectableCandidateIds=[],disabled=false}:Props) {
   const labelFor=(candidate:ServerOption)=>/^(?:Primary|Backup \d+)$/.test(candidate.label)&&candidate.sourceIds?.length?
     `${candidate.sourceIds.map(id=>id.split('-').map(word=>word.charAt(0).toUpperCase()+word.slice(1)).join(' ')).join(', ')} · ${candidate.label}`:
     candidate.label;
-  const playable=candidates.filter(candidate=>candidate.availability.kind==='playable').map(candidate=>({candidate,
+  const playable=candidates.filter(candidate=>selectableCandidateIds.includes(candidate.id)).map(candidate=>({candidate,
     label:labelFor(candidate),
   })).sort((left,right)=>left.label.localeCompare(right.label,undefined,{numeric:true,sensitivity:'base'})||
     left.candidate.id.localeCompare(right.candidate.id));
   const index=playable.findIndex(({candidate})=>candidate.id===selectedCandidateId);
-  const current=candidates.find(candidate=>candidate.id===selectedCandidateId&&candidate.availability.kind!=='playable');
+  const current=candidates.find(candidate=>candidate.id===selectedCandidateId&&!selectableCandidateIds.includes(candidate.id));
   const selected=current?.id??(index>=0?playable[index].candidate.id:'');
   const status=current?`Current feed · ${playable.length} verified alternative${playable.length===1?'':'s'}`:
     playable.length?index>=0?`Server ${index+1} of ${playable.length} verified`:
@@ -35,7 +37,7 @@ export function ServerControls({candidates,selectedCandidateId,onSelect,onSwitch
       {current&&<option value={current.id} disabled>{labelFor(current)}</option>}
       {playable.map(({candidate,label},position)=><option key={candidate.id} value={candidate.id}>{position+1}. {label}</option>)}
     </select>
-    <button onClick={onSwitch} disabled={disabled||!onSwitch||playable.length<(current?1:2)} title="Switch provider server">
+    <button onClick={onSwitch} disabled={disabled||!onSwitch||!canSwitch} title="Switch provider server">
       <RefreshCw size={12}/>Switch server
     </button>
   </div>;

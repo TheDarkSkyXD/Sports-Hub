@@ -17,25 +17,45 @@ for(const path of await readdir(staticRoot,{recursive:true})){
 }
 assert.ok(chunks.sources.length&&chunks.updates.length,'The compiled settings modules must be identifiable');
 const targets=await(await fetch('http://127.0.0.1:9321/json/list')).json();
-const target=targets.find(target=>/^http:\/\/127\.0\.0\.1:\d+\/$/.test(target.url));
-assert.ok(target,'The existing compiled Electron app must be running');
+const rooms=targets.filter(target=>target.type==='page'&&/^http:\/\/127\.0\.0\.1:\d+\/$/.test(target.url)&&target.title.startsWith('Sunday Room'));
+assert.equal(rooms.length,1,'Exactly one compiled watch room must be running; private fixture windows are not watch rooms');
+const [target]=rooms;
 const socket=new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
+let activeSocket=socket,settingsSocket;
 let sequence=0;
 const pending=new Map(),errors=[];
-socket.addEventListener('message',event=>{
+const receive=event=>{
   const message=JSON.parse(event.data);
   if(message.method==='Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.text);
   const entry=pending.get(message.id);if(!entry)return;
   pending.delete(message.id);clearTimeout(entry.timer);
   if(message.error||message.result.exceptionDetails)entry.reject(new Error(JSON.stringify(message.error??message.result.exceptionDetails)));
   else entry.resolve(message.result);
-});
+};
+socket.addEventListener('message',receive);
 const send=(method,params={})=>new Promise((resolve,reject)=>{
   const id=++sequence,timer=setTimeout(()=>{pending.delete(id);reject(new Error(method+' timed out'));},20000);
-  pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));
+  pending.set(id,{resolve,reject,timer});activeSocket.send(JSON.stringify({id,method,params}));
 });
 const evaluate=async expression=>(await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})).result.value;
+async function settingsContext(){
+  if(settingsSocket){activeSocket=settingsSocket;return;}
+  if(await evaluate(`!!document.querySelector('[role="dialog"]')`))return;
+  const deadline=Date.now()+20000;
+  while(Date.now()<deadline){
+    const targets=await(await fetch('http://127.0.0.1:9321/json/list')).json();
+    const settings=targets.find(item=>item.url===new URL('/room-settings',target.url).href);
+    if(settings){
+      settingsSocket=new WebSocket(settings.webSocketDebuggerUrl);
+      await new Promise((resolve,reject)=>{settingsSocket.addEventListener('open',resolve,{once:true});settingsSocket.addEventListener('error',reject,{once:true});});
+      settingsSocket.addEventListener('message',receive);activeSocket=settingsSocket;
+      await send('Runtime.enable');await send('Page.enable');return;
+    }
+    await delay(50);
+  }
+  assert.fail('The native Settings view must become available');
+}
 async function wait(expression,message){
   const deadline=Date.now()+45000;
   while(Date.now()<deadline){if(await evaluate(expression))return;await delay(100);}
@@ -66,6 +86,16 @@ async function mainEvaluate(expression){
     return await response;
   }finally{inspector.close();}
 }
+async function waitSettingsClosed(){
+  if(!settingsSocket){await wait(`!document.querySelector('[role="dialog"]')`,'Settings must close');return;}
+  const deadline=Date.now()+10000;
+  while(Date.now()<deadline){
+    const visible=await mainEvaluate(`(()=>{const {BrowserWindow}=process.mainModule.require('electron');const room=BrowserWindow.getAllWindows().find(window=>window.webContents.getURL()===${JSON.stringify(target.url)});const view=room?.contentView.children.find(view=>view.webContents?.getURL()===${JSON.stringify(new URL('/room-settings',target.url).href)});return view?.getVisible()??false;})()`);
+    if(!visible)return;
+    await delay(50);
+  }
+  assert.fail('The native Settings view must close');
+}
 let opened=false;
 const result={build:current.id,chunks,inputMode:process.argv.includes('--dom-input')?'dom-fallback':'cdp'};
 if(process.argv.includes('--dom-input'))result.inputLimit='CDP mouse events did not reach the main document after reload, including after explicit room and main WebContents focus.';
@@ -86,14 +116,25 @@ try{
     await wait(`performance.timeOrigin>${previousOrigin}&&document.readyState==='complete'`,'The authorized reload must finish');
   }
   await wait(`!!document.querySelector('.app.desktop [aria-label="Room settings"]')`,'The compiled watch room must finish hydration before interaction');
+  const existingSettings=(await(await fetch('http://127.0.0.1:9321/json/list')).json()).some(item=>item.url===new URL('/room-settings',target.url).href);
+  let previousSettingsResources={sources:[],updates:[]};
+  if(existingSettings){
+    await settingsContext();
+    const resources=await paths();
+    previousSettingsResources={sources:loaded('sources',resources),updates:loaded('updates',resources)};
+    activeSocket=socket;
+  }
+  result.reusedNativeSettings=existingSettings;
   const initial=await paths();
   result.initial={sources:loaded('sources',initial),updates:loaded('updates',initial)};
   assert.deepEqual(result.initial,{sources:[],updates:[]},'Settings modules must be absent from fresh renderer resources');
   await click(settings);opened=true;
+  await settingsContext();
   await wait(`!!document.querySelector('[role="dialog"]')`,'Settings must open');
-  await wait(`(${tab('General')})?.getAttribute('aria-selected')==='true'`,'Settings must initially show General');
+  if(existingSettings)await click(tab('General'));
+  await wait(`(${tab('General')})?.getAttribute('aria-selected')==='true'`,'Settings must show General');
   const general=await paths();
-  assert.equal(loaded('sources',general).length+loaded('updates',general).length,0,'General must not load the optional panels');
+  assert.deepEqual({sources:loaded('sources',general),updates:loaded('updates',general)},previousSettingsResources,'General must not load optional panels that were not already cached');
   await click(tab('Sources'));
   await wait(`!!document.querySelector('.source-inventory-result')`,'The compiled source inventory must show its real result');
   const sources=await paths();
@@ -127,8 +168,10 @@ try{
   assert.equal(await evaluate(`document.querySelector('.update-panel-source').dataset.verificationSubmits`),'0','The draft must never be submitted');
   result.draftPreserved=true;
   await click(close);opened=false;
-  await wait(`!document.querySelector('[role="dialog"]')`,'Settings must close');
+  await waitSettingsClosed();
+  activeSocket=socket;
   await click(settings);opened=true;
+  await settingsContext();
   await wait(`!!document.querySelector('[role="dialog"]')`,'Settings must reopen');
   await delay(100);
   await click(tab('Updates'));
@@ -136,7 +179,8 @@ try{
   assert.equal(await evaluate(`document.querySelector('#update-source-url').value`),savedUpdates.source.url,'Closing Settings must reset the unsaved draft');
   result.draftResetOnClose=true;
   await click(close);opened=false;
-  await wait(`!document.querySelector('[role="dialog"]')`,'Settings must finish closed');
+  await waitSettingsClosed();
+  activeSocket=socket;
   assert.equal(await evaluate(`localStorage.getItem('sunday-room:v1')`),savedRoom,'Settings inspection must preserve saved room preferences');
   assert.deepEqual(await evaluate(`window.sundayDesktop.get().then(status=>({source:status.source,preferences:status.preferences}))`),savedUpdates,'Settings inspection must preserve the persisted update configuration');
   assert.deepEqual(errors,[],'The compiled flow must produce no renderer exceptions');
@@ -149,8 +193,8 @@ try{
   await writeFile(resolve(directory,'compiled-lazy.json'),JSON.stringify({...result,error:String(error),state,errors},null,2)+'\n');throw error;
 }
 finally{
-  try{if(opened&&await evaluate(`!!(${close})`))await click(close);}finally{
-    socket.close();
+  try{if(opened){await settingsContext();if(await evaluate(`!!(${close})`))await click(close);}}finally{
+    settingsSocket?.close();socket.close();
     if(nativeFocus&&!nativeFocus.focused)await mainEvaluate(`process.mainModule.require('electron').BrowserWindow.fromId(${nativeFocus.id})?.blur()`);
   }
 }

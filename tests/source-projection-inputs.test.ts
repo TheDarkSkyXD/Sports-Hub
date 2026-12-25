@@ -5,6 +5,8 @@ import {FootballCoordinator} from '../lib/football/runtime/coordinator.ts';
 import type {Game} from '../lib/football/shared.ts';
 
 const at=Date.parse('2026-10-18T18:00:00Z');
+const emptyHealth={counts:{available:0,waiting:0,queued:0,active:0,deferred:0,scheduled:0,unavailable:0},
+  status:{kind:'no-current-feed'},nextRetryAt:null};
 
 for(const mode of ['sources','room-sources'] as const)test(`${mode} projection keeps saved evidence across snapshot clock changes`,async()=>{
   let now=at;
@@ -29,9 +31,9 @@ for(const mode of ['sources','room-sources'] as const)test(`${mode} projection k
       assert.equal(reply.snapshot.at,at+2000);
       assert.deepEqual(reply.snapshot.games.map(row=>({id:row.gameId,candidates:row.candidates.length,links:row.sourceLinks.length})),[{id:'game',candidates:0,links:32}]);
       assert.ok(reply.snapshot.games[0].sourceLinks.every(link=>link.freshness==='fresh'&&link.evidence.kind==='pending'));
-      assert.deepEqual(reply.snapshot.sources.map(source=>source.lastAttempt?.nextEligibleAt),Array(8).fill(at+30*60_000));
+      assert.deepEqual(reply.snapshot.sources.map(source=>source.lastAttempt?.nextEligibleAt),Array(8).fill(at+60_000));
     }else if(reply.kind==='room-sources'){
-      assert.deepEqual(reply.snapshot.games,[{gameId:'game',candidates:[],pending:true}]);
+      assert.deepEqual(reply.snapshot.games,[{gameId:'game',candidates:[],pending:true,health:emptyHealth,watchable:false}]);
       assert.equal(reply.snapshot.collecting,false);
     }else throw new Error('Expected source projection');
     now=at+3100;
@@ -40,6 +42,6 @@ for(const mode of ['sources','room-sources'] as const)test(`${mode} projection k
     if(later.kind==='sources'){
       assert.equal(later.snapshot.at,at+2000);
       assert.deepEqual(later.snapshot.games.map(row=>({id:row.gameId,candidates:row.candidates.length,links:row.sourceLinks.length})),[{id:'game',candidates:0,links:32}]);
-    }else if(later.kind==='room-sources')assert.deepEqual(later.snapshot.games,[{gameId:'game',candidates:[],pending:true}]);
+    }else if(later.kind==='room-sources')assert.deepEqual(later.snapshot.games,[{gameId:'game',candidates:[],pending:true,health:emptyHealth,watchable:false}]);
   }finally{await coordinator.stop();}
 });

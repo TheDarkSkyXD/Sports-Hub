@@ -34,18 +34,19 @@ const surge = requireFromRoot('./desktop/sportsurge-catalog.cjs');
 const east = requireFromRoot('./desktop/streameast-catalog.cjs');
 const { runSportsurgeSweep } = requireFromRoot('./desktop/sportsurge-sweep.cjs');
 const { runStreameastSweep } = requireFromRoot('./desktop/streameast-sweep.cjs');
-const byId = id => {
-  const found = sources.SOURCES.find(source => source.id === id);
+const byId = (id, registry = sources.SOURCES) => {
+  const found = registry.find(source => source.id === id);
   assert.ok(found, `Missing source ${id}`);
   return found;
 };
 
 function inputs() {
-  const tvappEvent = { id:'illinois-vs-purdue-2498915', title:'Illinois vs Purdue', category:'american-football',
-    date:Date.parse('2026-10-03T19:30:00Z'), teams:{home:{name:'Illinois'},away:{name:'Purdue'}},
-    sources:[{source:'delta',id:'live_cfb_illinois-purdue-live-streaming-663664065'}] };
-  const tvappUrl = 'https://tvapp1.pk/watch/2498915';
-  const tvappDetail = `<link rel="canonical" href="${tvappUrl}"><meta property="og:url" content="${tvappUrl}"><meta property="og:title" content="Illinois vs Purdue - Live Stream Free in HD | TheTVApp"><meta name="description" content="Watch Illinois vs Purdue live stream free in HD on TheTVApp. Multiple Premium stream sources available."><div id="player-frame"></div><script type="module" src="/_astro/_slug_.astro_astro_type_script_index_0_lang._mnRBTCV.js"></script>`;
+  const tvappDarts = { id:'32251', title:'Grand Slam of Darts | Day 2, Session 1', category:'darts', date:1794747600000,
+    sources:[{source:'ultra',id:'32251'},{source:'nova',id:'32251',urls:['https://taifood-blog.asia/embed/grand-slam-of-darts--day-2-session-1-32251']}] };
+  const tvappEvent = { id:'32003', title:'Ole Miss Rebels vs Oklahoma Sooners', category:'american-football', date:1794765600000,
+    sources:[{source:'ultra',id:'32003'},{source:'nova',id:'32003',urls:['https://taifood-blog.asia/embed/cfb/2026-11-14/miss-ou']}] };
+  const tvappUrl = 'https://tvapp1.pk/watch/32003';
+  const tvappDetail = `<link rel="canonical" href="${tvappUrl}"><meta property="og:url" content="${tvappUrl}"><meta property="og:title" content="${tvappEvent.title} - Live Stream Free in HD | TheTVApp"><meta name="description" content="Watch ${tvappEvent.title} live stream free in HD on TheTVApp. Multiple Premium stream sources available."><div id="player-frame"></div><script type="module" src="/_astro/_slug_.astro_astro_type_script_index_0_lang._Zlj03Xd.js"></script>`;
   const liveCanonical = 'https://livetv.sx/enx/eventinfo/478510070_baffalo_bills_ny_inglend_petriots/';
   const liveMetadata = {'@type':'BroadcastEvent',name:'Buffalo Bills -New England Patriots',url:liveCanonical,
     startDate:'2026-10-04T20:00:00+03:00',broadcastOfEvent:{'@type':'SportsEvent',name:'Buffalo Bills -New England Patriots',
@@ -54,7 +55,6 @@ function inputs() {
   const liveDetail = `<link rel="canonical" href="${liveCanonical}"><meta property="og:url" content="${liveCanonical}"><script type="application/ld+json">${JSON.stringify(liveMetadata)}</script><a href="${liveWrapper.replaceAll('&','&amp;')}"><img alt="free stream"></a>`;
   const streamLink = '/api/stream-link/iframe/event-espn-league-football-college-football-401856699/aef974e2-5ef2-412c-b65e-e6905af1edfa';
   const broad = name => fixture(`broad-sources/${name}`);
-  const streamed = JSON.parse(broad('streamed.json'));
   const liveSport = JSON.parse(broad('livesportpro.json'));
   const sportsBite = JSON.parse(broad('sportsbite.json'));
   const selected = rows => rows.find(row => row.title === 'Buffalo Sabres vs Dallas Stars');
@@ -74,15 +74,12 @@ function inputs() {
     {id:'vipbox',sourceId:'strikeout-nfl',body:fixture('strikeout-nfl-current-catalog.html'),detail:fixture('strikeout-nfl-current-detail.html'),min:1},
     {id:'nflstreams',sourceId:'nflstreams',body:fixture('nflstreams-live-2026-10-04.html'),detail:fixture('nflstreams-live-detail-2026-10-04.html'),min:1},
     {id:'event',sourceId:'crackstreams-st',body:fixture('crackstreams-st-nfl-2026-10-04.html'),detail:'<html></html>',min:1},
-    {id:'tvapp',sourceId:'tvapp',body:JSON.stringify([tvappEvent,tvappEvent]),detail:tvappDetail,gameId:'ncaaf-401858472',min:1,minPlayers:1,
-      reads:{'https://api-backups.handleapi.win/matches/sport/american-football':JSON.stringify([tvappEvent]),
-        'https://api-backups.handleapi.win/streams/delta/live_cfb_illinois-purdue-live-streaming-663664065':JSON.stringify([{id:'live_cfb_illinois-purdue-live-streaming-663664065',source:'delta',streamNo:1,language:'English',hd:true,embedUrl:'https://embed.st/embed/delta/live_cfb_illinois-purdue-live-streaming-663664065/1'}])}},
+    {id:'tvapp',sourceId:'tvapp',body:JSON.stringify([tvappDarts,tvappEvent,tvappEvent]),detail:tvappDetail,gameId:'ncaaf-401858472',min:1,minPlayers:1,
+      reads:{'https://tvapp1.pk/api/matches.json':JSON.stringify([tvappDarts,tvappEvent])},at:1794744000000},
     {id:'ppv',sourceId:'ppv',body:JSON.stringify({success:true,streams:[{category:'American Football',streams:[{id:29446,name:'Ole Miss Rebels at Florida Gators',tag:'College Football',uri_name:'cfb/2026-09-26/miss-fla',starts_at:at/1000}]}]}),detail:'{}',min:1},
     {id:'motorsports',sourceId:'methstreams-f1',body:'<section class="lg" id="g-lg-f1-20261009"><a class="ev ev-plain" href="/event/m-f1-singapore-gp" title="Singapore Grand Prix - Practice" data-start="1791534600"><img alt="Formula 1"></a></section>',detail:'<html></html>',min:1},
     {id:'streamcenter',sourceId:'streamcenter',body:`<article class="game-card-row"><p class="game-card-league">NCAA Football</p><time dateTime="2026-09-26T19:30:00.000Z"></time><span class="game-card-team" title="Ole Miss Rebels"></span><span class="game-card-team" title="Florida Gators"></span><a class="game-card-open-link" href="${streamLink}">English</a></article>`,detail:'<iframe src="//streame.center/embed/hls.php?stream=lmdsjkfgv52"></iframe>',gameId:'ncaaf-401856699',min:1},
     {id:'swac',sourceId:'swac',body:`[${fixture('swac/live-event.json')}]`,detail:fixture('swac/live-event.json'),at:Date.parse('2026-10-04T01:00:00Z'),min:1},
-    {id:'streamed',sourceId:'streamed',body:JSON.stringify([selected(streamed)]),detail:JSON.stringify(selected(streamed)),gameId:'401892458',pickTitle:'Buffalo Sabres vs Dallas Stars',min:1,minPlayers:1,
-      streamRows:JSON.stringify([{id:'2123',streamNo:1,source:'golf',embedUrl:'https://embed.st/embed/golf/2123/1'}])},
     {id:'livesportpro',sourceId:'livesportpro',body:JSON.stringify([selected(liveSport)]),detail:JSON.stringify(selected(liveSport)),gameId:'401892458',pickTitle:'Buffalo Sabres vs Dallas Stars',min:1,minPlayers:1,
       streamRows:JSON.stringify([{id:'2123',streamNo:1,source:'streamed',embedUrl:'https://lb29.strmd.st/secure/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/ingest/stream/streamedbuffalosabres/1/playlist.m3u8'}])},
     {id:'sportsfeed24',sourceId:'sportsfeed24',body:sportsfeed,detail:broad('sportsfeed24-golf-detail.json'),pickTitle:'Baycurrent Classic vs Golf',min:1},
@@ -104,14 +101,14 @@ function inputs() {
   return {cases,browser,surgeDetail:fixture('sportsurge/detail.html')};
 }
 
-async function capture(data) {
+async function capture(data, cohort = sources.SOURCES) {
   const results = {registry:stable(sources.SOURCES),listings:{},browser:{},sweeps:{},http:{}};
   const positive = data.cases.filter(item=>item.min>0);
-  results.coverage = results.registry.map(source=>({
+  results.coverage = cohort.map(source=>({
     sourceId:source.id,
     family:source.family,
     directListingCase:positive.find(item=>item.sourceId===source.id)?.id || null,
-    familyListingCase:positive.find(item=>byId(item.sourceId).family===source.family)?.id || null,
+    familyListingCase:positive.find(item=>byId(item.sourceId, cohort).family===source.family)?.id || null,
     browserParser:source.kind==='browser-catalog' ? source.id : null,
   }));
   assert.ok(results.coverage.every(row=>row.familyListingCase || row.browserParser), 'Uncovered collector family');
@@ -120,10 +117,12 @@ async function capture(data) {
     times:['2026-09-26T16:00:00Z','1790438400','2026-09-26T16:00','2026-11-01 01:30 ET'].map(value=>[value,sources.parseKickoff(value)]),
   };
   for (const item of data.cases) {
-    const parsed = sources.parseListings(byId(item.sourceId),item.body,item.at || at);
+    const parsed = sources.parseListings(byId(item.sourceId, cohort),item.body,item.at || at);
     assert.ok(parsed.observations.length >= item.min, `${item.id} yielded fewer than ${item.min} observations`);
-    const row = item.pickTitle ? parsed.observations.find(value=>value.title===item.pickTitle) : parsed.observations[0];
-    if (item.pickTitle) assert.ok(row,`${item.id} missing selected event`);
+    const selected = item.pickTitle ? parsed.observations.find(value=>value.title===item.pickTitle) : parsed.observations[0];
+    if (item.unlisted) assert.equal(selected,undefined);
+    else if (item.pickTitle) assert.ok(selected,`${item.id} missing selected event`);
+    const row = item.unlisted ?? selected;
     const result = {parsed};
     if (row && item.detail !== undefined) {
       const enriched = sources.enrichObservation(row,item.detail);
@@ -198,8 +197,8 @@ async function capture(data) {
       [{url:byId('nflstreams').url,status:429,headers:{'retry-after':'5'}}]);
     try {await readHtml(byId('nflstreams').url,new AbortController().signal);}
     catch (error) {results.http.backoff = {name:error.constructor.name,message:error.message,retryAfterMs:error.retryAfterMs};}
-    responses(async () => new Response(null,{status:301,headers:{location:'https://streamed.st/api/matches/all'}}),
-      [{url:'https://crichd.pk/',status:301,headers:{location:'https://streamed.st/api/matches/all'}}]);
+    responses(async () => new Response(null,{status:301,headers:{location:'https://api.kultsport.com/api/matches/all'}}),
+      [{url:'https://crichd.pk/',status:301,headers:{location:'https://api.kultsport.com/api/matches/all'}}]);
     try {await readHtml('https://crichd.pk/',new AbortController().signal);}
     catch (error) {results.http.crossHostRedirect = error.message;}
     const today = JSON.parse(data.cases.find(item=>item.id==='sportsfeed24').body)[0];
@@ -231,9 +230,41 @@ function compare(actual,expected) {
   if (differences.length) throw new Error(`Collector parity differs in ${differences.slice(0,8).join(', ')}${differences.length>8?` and ${differences.length-8} more`:''}`);
 }
 
+async function replay({inputs:data,expected}) {
+  // Keep the original parser cohort, including the retired SWAC fixture.
+  const cohort = expected.registry.map(source => source.id === 'swac' ? source : byId(source.id));
+  const center = data.cases.find(item => item.id === 'streamcenter');
+  const previous = expected.listings.streamcenter;
+  const old = previous.parsed.observations[0];
+  const {eventId,linkId} = previous.resolved[0].locator;
+  const source = byId(center.sourceId);
+  assert.equal(sources.parseListings(source, center.body, at).outcome, 'parser-changed');
+  const api = JSON.parse(fixture('source-api-review.json'));
+  const id = `event-espn-league-football-college-football-${eventId}`;
+  const url = `https://streamcenter.st/watch/${id}`;
+  const event = {id, title:old.title, date:old.kickoff, category:'football',
+    teams:{home:{name:old.teams[0]},away:{name:old.teams[1]}},sources:[{source:'iframe',id}]};
+  const row = {...old, id:`streamcenter:${id}`, url, parserVersion:3, eventRef:{provider:'espn',league:old.league,id:eventId}};
+  const cases = data.cases.map(item => {
+    if (item === center) return {...item,body:JSON.stringify([event]),minPlayers:1,
+      detail:JSON.stringify({event,streams:[{...api.streams[0],id:linkId,webUrl:url}]})};
+    // Golf is absent from the recorded listing. Replay its unsupported detail separately.
+    if (item.id === 'sportsfeed24') return {...item,unlisted:expected.listings.sportsfeed24.enriched};
+    return item;
+  });
+  const actual = await capture({...data,cases},cohort);
+  compare(actual,{
+    ...expected,
+    registry:JSON.parse(file('lib/football/source-registry.json')),
+    listings:{...expected.listings,streamcenter:{...previous,parsed:{...previous.parsed,observations:[row]},enriched:row}},
+    http:{...expected.http,crossHostRedirect:'source-moved'},
+  });
+  return actual;
+}
+
 if (recording) {
   const data = inputs();
-  const expected = await capture(data);
+  const expected = await capture(data, sources.SOURCES.filter(source => source.id !== 'streamed'));
   const document = {version:1,baseline:'27abd3a',at,inputs:data,expected};
   writeFileSync(goldenPath,JSON.stringify(document,null,2)+'\n');
   console.log(`Recorded ${data.cases.length} listing cases, ${data.browser.length} browser categories, 4 sweeps, and ${expected.registry.length} enumerated source entries.`);
@@ -241,9 +272,12 @@ if (recording) {
 } else {
   const document = JSON.parse(readFileSync(goldenPath,'utf8'));
   assert.equal(document.version,1);
-  const actual = await capture(document.inputs);
-  compare(actual,document.expected);
+  document.inputs.cases = document.inputs.cases.filter(item => item.sourceId !== 'streamed');
+  document.expected.registry = document.expected.registry.filter(source => source.id !== 'streamed');
+  document.expected.coverage = document.expected.coverage.filter(row => row.sourceId !== 'streamed');
+  delete document.expected.listings.streamed;
+  const actual = await replay(document);
   const positive = document.inputs.cases.filter(item => item.min > 0);
-  const families = new Set(positive.map(item => byId(item.sourceId).family));
+  const families = new Set(actual.coverage.filter(row => row.familyListingCase).map(row => row.family));
   console.log(`Collector parity passed: ${positive.length} positive listing kernels across ${families.size} families plus 2 browser parsers; ${document.inputs.cases.length} listing cases, ${document.inputs.browser.length} browser categories, 4 sweeps, ${actual.registry.length} enumerated source entries.`);
 }

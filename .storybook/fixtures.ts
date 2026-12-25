@@ -1,4 +1,4 @@
-import { DEFAULT_FINISHED_GAME_RETENTION_MINUTES, SourcesSnapshotSchema, type Board, type CandidateSummary, type Playback, type SourcesSnapshot } from '../lib/football/shared';
+import { DEFAULT_FINISHED_GAME_RETENTION_MINUTES, LeagueSchema, SourcesSnapshotSchema, type Board, type CandidateSummary, type Playback, type SourcesSnapshot } from '../lib/football/shared';
 import { defaultUpdateFeedUrl, UpdateFeedUrlSchema, type UpdateStatus } from '../lib/desktop-update';
 import type { Feed } from '../lib/sunday';
 
@@ -19,31 +19,42 @@ export const candidates: CandidateSummary[] = [
 export const playback: Playback = {
   session: { id: 'storybook-session', gameId: '401', candidateId: candidates[0].id, generation: 1, state: 'active', graceEndsAt: null },
   candidates,
+  canSwitch:true,
+  selected:candidates[0],selectableCandidateIds:['sample-primary','sample-backup'],display:{kind:'playing'},
 };
 
+const sampleHealth={counts:{available:1,waiting:0,queued:0,active:0,deferred:0,scheduled:0,unavailable:0},
+  status:{kind:'available',count:1} as const,nextRetryAt:null};
+const sampleSummary={status:'parsed' as const,attention:false,health:sampleHealth,matchedGameCount:1,incomplete:false};
+const emptyHealth={counts:{available:0,waiting:0,queued:0,active:0,deferred:0,scheduled:0,unavailable:0},
+  status:{kind:'no-current-feed'} as const,nextRetryAt:null};
 export const sourcesSnapshot: SourcesSnapshot = SourcesSnapshotSchema.parse({
   at: now, revision: 1, windowStartAt: now - 60_000, lastDiscoveryAt: now - 30_000,
   browserCollectorsAvailable: true,
+  overview:['all',...LeagueSchema.options].map(scope=>({scope,gameCount:scope==='all'||scope==='nfl'?1:0,
+    unclassifiedGameCount:0,health:scope==='all'||scope==='nfl'?sampleHealth:emptyHealth,scheduleComplete:scope==='nfl'})),
   scheduleScopes:[{league:'nfl',read:{kind:'complete',checkedAt:now}}],
   sportsurgeV2: { current: null, lastComplete: null, previous: null },
   streameast: { current: null, lastComplete: null, previous: null },
   sources: [{
     id: 'sportsurge', name: 'Sportsurge', catalogUrl: 'https://example.invalid/catalog',
     leagues:['nfl'],scopes:[{league:'nfl',read:{kind:'complete',checkedAt:now},eventCount:1,
-      feeds:{kind:'feeds',discovered:1,mediaVerified:1,decoded:0,checking:0}}],
+      feeds:{kind:'feeds',discovered:1,mediaVerified:1,decoded:0,checking:0},summary:sampleSummary}],
     publicUrls: ['https://example.invalid/catalog'], pending: false,
     collectionMode: 'compatible-feed-discovery',
     lastAttempt: { at: now - 30_000, outcome: 'parsed' },
     listingCount: 1, matchedGameCount: 1, staleListingCount: 0, compatibleFeedCount: 1,
     freeChoiceCount:1,workingChoiceCount:1,collectionHealth:{kind:'no-baseline'},
+    summary:sampleSummary,
     unmatchedListingCount: 0, unmatchedReasons: [],
-    links: [{ title: 'Sample game listing', url: 'https://example.invalid/game', gameId: '401', league:'nfl',observedAt: now, freshness: 'fresh',evidence:{kind:'collected',checkedAt:now,candidateIds:['sample-primary']} }],
+    links: [{ title: 'Sample game listing', url: 'https://example.invalid/game', gameId: '401', league:'nfl',observedAt: now, freshness: 'fresh',evidence:{kind:'collected',checkedAt:now,candidateIds:['sample-primary']},health:sampleHealth,classification:{kind:'league',league:'nfl'} }],
   }],
   games: [{ gameId: '401', name: 'Green Bay Packers at Chicago Bears', sourceCount: 1, uniqueFeedCount: 1,
     league:'nfl',date:new Date(now).toISOString(),feeds:{kind:'feeds',discovered:1,mediaVerified:1,decoded:0,checking:0},
     freeChoiceCount:1,workingChoiceCount:1,sharedRoutes:[],
+    health:sampleHealth,watchable:true,sources:[{sourceId:'sportsurge',health:sampleHealth,groupedEvidence:{kind:'collected',checkedAt:now,candidateIds:['sample-primary'],health:sampleHealth}}],
     candidates: [candidates[0]], sourceLinks: [{ sourceId: 'sportsurge', title: 'Sample game listing',
-      url: 'https://example.invalid/game', observedAt: now, freshness: 'fresh',evidence:{kind:'collected',checkedAt:now,candidateIds:['sample-primary']} }] }],
+      url: 'https://example.invalid/game', observedAt: now, freshness: 'fresh',evidence:{kind:'collected',checkedAt:now,candidateIds:['sample-primary']},health:sampleHealth,classification:{kind:'league',league:'nfl'} }] }],
 });
 
 const team = (id: string, name: string, short: string, abbreviation: string, color: string, score: string | null) =>

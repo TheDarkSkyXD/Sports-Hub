@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {test} from 'node:test';
 import {createFootballCoordinator} from '../lib/football/runtime/composition.ts';
+import type {CandidateProbeResult} from '../lib/football/domain/ports.ts';
 import {createProbeResources,probeHttpResponse} from '../lib/playback/probe-capacity.ts';
 import type {Game,Observation} from '../lib/football/shared.ts';
 
@@ -33,7 +34,11 @@ test('a large restored inventory keeps public commands and timers responsive whi
       locator:{provider:'gooz' as const,playerId:String(Number(gameId)*100+index)},
     })),
   };
-  const seed=createFootballCoordinator(path,{...base,probeCandidate:async()=>new Promise(()=>{})});
+  const seed=createFootballCoordinator(path,{...base,probeCandidate:(_locator,signal)=>new Promise<CandidateProbeResult>(resolve=>{
+    const abort=()=>resolve({kind:'deferred',reason:'cancelled',retryAfterMs:2000});
+    if(signal.aborted)abort();
+    else signal.addEventListener('abort',abort,{once:true});
+  })});
   let coordinator:ReturnType<typeof createFootballCoordinator>|undefined;
   let releaseWork=()=>{};
   const held=new Promise<void>(resolve=>{releaseWork=resolve;});

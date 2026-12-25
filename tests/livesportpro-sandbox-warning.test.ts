@@ -29,6 +29,17 @@ test('only the exact published LiveSportPro ingest document is a native player',
   ])assert.equal(playerDocument(value),null,value);
 });
 
+test('the moved StreamCenter channel documents are native players but their framed-only HLS page is not',()=>{
+  for(const value of ['https://embedcenter.st/embed/ch3.php','https://streamec.st/embed/ch31.php'])
+    assert.equal(playerDocument(value)?.href,value);
+  for(const value of [
+    'https://embedcenter.st/embed/hls_co.php?stream=b0h5fNwDKH',
+    'https://embedcenter.st/embed/ch10000.php','https://embedcenter.st/embed/ch3.php?x=1',
+    'https://embedcenter.st:8443/embed/ch3.php','http://embedcenter.st/embed/ch3.php',
+    'https://other.st/embed/ch3.php','https://embedcenter.st/stream-east/ch3.php',
+  ])assert.equal(playerDocument(value),null,value);
+});
+
 test('observer returns only the exact owned LiveSportPro leaf and its proven parent',async()=>{
   const replies=[
     {kind:'incomplete',phase:'capture',reason:'deadline',retryAfterMs:30000,player:{url:ingest,referer}},
@@ -55,7 +66,7 @@ test('observer returns only the exact owned LiveSportPro leaf and its proven par
     playback?.close();
     await assert.rejects(
       observedPublicPage(new URL('https://embed.st/embed/golf/2260/2'),new AbortController().signal,'probe'),
-      {name:'ProviderDeferredError',reason:'unverified'},
+      {name:'ProviderDeferredError',reason:'deadline'},
     );
     assert.equal(replies.length,0);
   }finally{
@@ -79,7 +90,7 @@ test('native player admits the exact ingest main-frame transport without its doc
   class View{
     webContents=Object.assign(new EventEmitter(),{mainFrame:main,isDestroyed:()=>false,setWebRTCIPHandlingPolicy(){},setAudioMuted(){},
       setWindowOpenHandler(){},loadURL:async()=>{},close(){},focus(){}});
-    setBounds(){}setVisible(){}
+    setBounds(){}setVisible(){}setBackgroundColor(){}
   }
   const contents=Object.assign(new EventEmitter(),{mainFrame:{url:'http://127.0.0.1:9000/'},isDestroyed:()=>false,send(){}});
   const host=Object.assign(new EventEmitter(),{webContents:contents,isDestroyed:()=>false,getContentBounds:()=>({width:640,height:360}),
@@ -122,7 +133,7 @@ test('an owned LiveSportPro player iframe keeps its fragment identity across the
   class View{
     webContents=Object.assign(new EventEmitter(),{mainFrame:main,isDestroyed:()=>false,setWebRTCIPHandlingPolicy(){},setAudioMuted(){},
       setWindowOpenHandler(){},loadURL:async()=>{},close(){},focus(){}});
-    setBounds(){}setVisible(){}
+    setBounds(){}setVisible(){}setBackgroundColor(){}
   }
   const contents=Object.assign(new EventEmitter(),{mainFrame:{url:'http://127.0.0.1:9000/'},isDestroyed:()=>false,send(){}});
   const host=Object.assign(new EventEmitter(),{webContents:contents,isDestroyed:()=>false,getContentBounds:()=>({width:640,height:360}),

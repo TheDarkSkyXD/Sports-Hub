@@ -37,7 +37,7 @@ test('source player routes reject unknown hosts, unrelated matchups and malforme
     'https://poscihub.ru/?post=abc','https://topstream.help/?p=0'])assert.equal(validEventPagePair(event,url),false,url);
   assert.equal(validEventPagePair('https://iohit.st/event/buffalo-sabres-vs-florida-panthers-2591571',
     'https://embed.st/embed-noads/admin/ppv-rangers-vs-canucks/1#player=clappr'),false);
-  assert.equal(validEventPagePair('https://trend48.st/event/m-florida-panthers-vs-buffalo-sabres-1012',
+  assert.equal(validEventPagePair('https://trend8.st/event/m-florida-panthers-vs-buffalo-sabres-1012',
     'https://trendy48.site/admin/s3olxy90-9585'),false);
   assert.equal(validEventPagePair('https://ihdstreams.top/watch/florida-panthers-at-buffalo-sabres',
     'https://ihdstreams.top/embed/nhl/ch1.php?redirect=https://example.com'),false);

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const catalogPath = resolve(root, 'lib/football/domain/college-teams.generated.ts');
+const catalogPath = resolve(root, 'lib/football/domain/college-teams.generated.json');
 const reportPath = resolve(root, 'lib/football/domain/college-teams.coverage.json');
 const overlayPath = resolve(root, 'scripts/college-team-alias-overrides.json');
 const core = 'https://sports.core.api.espn.com/v2/sports/football/leagues/college-football';
@@ -86,7 +86,7 @@ export function buildCatalog({ season, fbs, fcs, d2d3, bulkTeams, coreTeams, ove
 
 function render({ teams, report }) {
   return {
-    catalog:`export const COLLEGE_TEAM_CATALOG_SEASON = ${report.season};\nexport const COLLEGE_TEAM_CATALOG: readonly { readonly id: string; readonly aliases: readonly string[] }[] = ${JSON.stringify(teams,null,2)};\n`,
+    catalog:`${JSON.stringify(teams,null,2)}\n`,
     coverage:`${JSON.stringify(report,null,2)}\n`,
   };
 }

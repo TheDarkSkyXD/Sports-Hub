@@ -3,7 +3,7 @@ import test from 'node:test';
 import { matchObservation } from '../lib/football/domain/matching.ts';
 import { GameSchema, isMatchupGame } from '../lib/football/shared.ts';
 import type { League, Observation } from '../lib/football/shared.ts';
-import { parseScoreboard } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 
 const kickoff = Date.parse('2026-10-11T17:00:00Z');
 const observation: Observation = {

@@ -5,6 +5,7 @@ pub mod domain;
 pub mod feeds;
 pub mod matching;
 pub mod model;
+pub mod observations;
 pub mod probes;
 pub mod protocol;
 pub mod schedule;
@@ -21,10 +22,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sessions::{Choice, SessionBook};
 use sha2::{Digest, Sha256};
-use sources::SourceBook;
+use sources::{ListingPublication, SourceBook};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Deserialize)]
@@ -38,6 +40,7 @@ pub struct PipelineConfig {
     pub browser_collectors_available: bool,
     #[serde(default = "default_probe_concurrency")]
     pub probe_concurrency: usize,
+    pub preparation_concurrency: Option<usize>,
     pub owner_token: Option<String>,
     pub reclaim_token: Option<String>,
     pub now: Option<i64>,
@@ -52,7 +55,20 @@ fn default_probe_concurrency() -> usize {
 struct VerificationPolicy {
     viewing_concurrency: usize,
     working_feeds_per_game: usize,
+    working_recheck_ms: i64,
+    viewer_renewal_lead_ms: i64,
+    recovery_stability_ms: i64,
 }
+
+pub(crate) fn recovery_stability_ms() -> i64 {
+    verification_policy().recovery_stability_ms
+}
+
+pub(crate) fn viewer_renewal_ms() -> i64 {
+    let policy = verification_policy();
+    policy.working_recheck_ms - policy.viewer_renewal_lead_ms
+}
+
 fn verification_policy() -> &'static VerificationPolicy {
     static POLICY: std::sync::OnceLock<VerificationPolicy> = std::sync::OnceLock::new();
     POLICY.get_or_init(|| {
@@ -69,25 +85,69 @@ struct RefreshPass {
     membership_started: bool,
     previous_coverage: BTreeSet<String>,
     force: bool,
+    deadline: i64,
+    current_ready: BTreeSet<String>,
+}
+struct FeedWait {
+    request: u64,
+    after: u64,
+    deadline: i64,
 }
 struct InventoryCache {
     at: i64,
     day: Option<i64>,
     revision: u64,
     probe_limit: usize,
-    proof_expires_at: i64,
+    recheck_at: i64,
     visible: BTreeSet<String>,
     fresh: BTreeSet<String>,
-    room: bool,
-    snapshot: std::sync::Arc<Value>,
+    snapshot: Arc<SourceSnapshot>,
+}
+const DECODE_RANK_MS: i64 = 10 * 60_000;
+
+#[derive(Clone)]
+struct Ranked<'a> {
+    candidate: &'a Candidate,
+    key: String,
+    playable: bool,
+    startup: Option<u32>,
+}
+const MAX_PROBE_KEYS: usize = 16_384;
+
+struct ProbeKey {
+    locator: CandidateLocator,
+    key: String,
+}
+
+#[derive(Default)]
+struct ProbeKeyCache {
+    games: BTreeMap<String, BTreeMap<String, ProbeKey>>,
+    count: usize,
 }
 pub(super) struct ReassignmentContext(Vec<AssignmentCatalog>);
 struct AssignmentCatalog {
     kind: &'static str,
-    history: Value,
+    history: Arc<Value>,
     assignments: BTreeMap<(String, String), BTreeSet<String>>,
-    published: BTreeSet<String>,
+    published: std::collections::HashSet<(String, String, CandidateLocator)>,
 }
+
+impl AssignmentCatalog {
+    fn assigned_elsewhere(&self, event: &Value, game_id: &str) -> bool {
+        self.assignments
+            .get(&(
+                catalog::text(&event["id"]).into(),
+                catalog::text(&event["url"]).into(),
+            ))
+            .is_some_and(|games| games.iter().any(|game| game != game_id))
+    }
+}
+
+enum ProbeRelease {
+    Result(Value),
+    Cancelled { requeue: bool },
+}
+
 enum Job {
     Schedule {
         source: Value,
@@ -96,7 +156,7 @@ enum Job {
         season: i64,
     },
     Listing {
-        source: Source,
+        indices: Vec<usize>,
     },
     Detail {
         observation: Observation,
@@ -104,8 +164,6 @@ enum Job {
     },
     Resolve {
         original: Observation,
-        observation: Observation,
-        game_id: String,
     },
     OpenId {
         request: u64,
@@ -113,6 +171,15 @@ enum Job {
     },
     ProbeId,
     Probe,
+    PrepareProbe,
+    ReadyProbe,
+    ReleaseProbe {
+        outcome: ProbeRelease,
+        retry_at: Option<i64>,
+    },
+    CancelledProbe {
+        requeue: bool,
+    },
     Cancelled,
     FlushProbes,
     DeferredDiscovery {
@@ -135,6 +202,8 @@ pub struct Pipeline {
     pub sources: SourceBook,
     pub errors: BTreeMap<String, String>,
     pub revision: u64,
+    first_feed_revision: u64,
+    feed_waits: Vec<FeedWait>,
     schedule_ready: bool,
     last_schedule: Option<i64>,
     started: bool,
@@ -157,14 +226,19 @@ pub struct Pipeline {
     catalog_evidence: BTreeMap<String, matching::SourceEventEvidence>,
     observation_deadlines: BTreeMap<String, i64>,
     publication_deadlines: BTreeMap<String, i64>,
+    game_preparation: Arc<matching::GamePreparation>,
     current_matcher: std::cell::RefCell<SourceEventMatcher>,
     inventory_matcher: std::cell::RefCell<SourceEventMatcher>,
     fixture_identities: BTreeMap<String, String>,
+    probe_keys: std::cell::RefCell<ProbeKeyCache>,
+    #[cfg(test)]
+    key_reads: std::cell::Cell<usize>,
     fixture_persistable: BTreeMap<String, bool>,
     metadata_pending: BTreeSet<String>,
     pending_commands: Vec<(u64, Command)>,
     partition_times: BTreeMap<String, i64>,
     inventory_cache: Option<InventoryCache>,
+    inventory_generation: u64,
     cached_wake: Option<i64>,
     pending_probe_pump: bool,
     last_restore_day: Option<i64>,
@@ -179,7 +253,7 @@ impl Pipeline {
     pub fn open(path: impl AsRef<Path>, config_json: &str) -> Result<Self, String> {
         let config: PipelineConfig =
             serde_json::from_str(config_json).map_err(|error| error.to_string())?;
-        if config.probe_concurrency < 1 {
+        if config.probe_concurrency < 1 || config.preparation_concurrency == Some(0) {
             return Err("Invalid playback verification concurrency".into());
         }
         let store = store::Store::open(
@@ -193,7 +267,7 @@ impl Pipeline {
     pub fn with_store(store: store::Store, config_json: &str) -> Result<Self, String> {
         let config: PipelineConfig =
             serde_json::from_str(config_json).map_err(|error| error.to_string())?;
-        if config.probe_concurrency < 1 {
+        if config.probe_concurrency < 1 || config.preparation_concurrency == Some(0) {
             return Err("Invalid playback verification concurrency".into());
         }
         Self::from_store(store, config)
@@ -206,6 +280,7 @@ impl Pipeline {
         let restored_working = store.working_feeds()?;
         let restored_checks = store.feed_checks(now)?;
         let partition_times = store.partition_times()?;
+        let game_preparation = Arc::new(matching::GamePreparation::new(&[]));
         let mut pipeline = Self {
             config,
             store,
@@ -216,6 +291,8 @@ impl Pipeline {
             sources: SourceBook::default(),
             errors: BTreeMap::new(),
             revision: 0,
+            first_feed_revision: 0,
+            feed_waits: Vec::new(),
             schedule_ready: false,
             last_schedule: None,
             started: false,
@@ -238,20 +315,25 @@ impl Pipeline {
             catalog_evidence: BTreeMap::new(),
             observation_deadlines: BTreeMap::new(),
             publication_deadlines: BTreeMap::new(),
-            current_matcher: std::cell::RefCell::new(SourceEventMatcher::new(
-                &[],
+            game_preparation: Arc::clone(&game_preparation),
+            current_matcher: std::cell::RefCell::new(SourceEventMatcher::with_preparation(
+                Arc::clone(&game_preparation),
                 MatchMode::Current,
             )),
-            inventory_matcher: std::cell::RefCell::new(SourceEventMatcher::new(
-                &[],
+            inventory_matcher: std::cell::RefCell::new(SourceEventMatcher::with_preparation(
+                game_preparation,
                 MatchMode::InventoryLive,
             )),
             fixture_identities: BTreeMap::new(),
+            probe_keys: std::cell::RefCell::new(ProbeKeyCache::default()),
+            #[cfg(test)]
+            key_reads: std::cell::Cell::new(0),
             fixture_persistable: BTreeMap::new(),
             metadata_pending: BTreeSet::new(),
             pending_commands: Vec::new(),
             partition_times,
             inventory_cache: None,
+            inventory_generation: 0,
             cached_wake: None,
             pending_probe_pump: false,
             last_restore_day: domain::feed_calendar_day(now),
@@ -267,12 +349,32 @@ impl Pipeline {
 
     pub fn step(&mut self, input: Input, at: i64) -> Result<Batch, String> {
         let mut batch = Batch::default();
+        self.retry_probe_releases(at, &mut batch);
+        self.expire_refresh(at, &mut batch)?;
         let flush_probes = matches!(&input, Input::Complete { token, .. } if matches!(self.jobs.get(token), Some(Job::FlushProbes)));
         let schedule_publication = matches!(&input, Input::Complete { token, .. } | Input::Progress { token, .. }
             if matches!(self.jobs.get(token), Some(Job::Schedule { .. })));
-        let discovery_completion = matches!(&input, Input::Complete { token, .. }
+        let collected = matches!(&input, Input::Collected { .. });
+        let discovery_completion = collected
+            || matches!(&input, Input::Complete { token, .. }
             if matches!(self.jobs.get(token), Some(Job::Listing { .. } | Job::Detail { .. } | Job::Resolve { .. })));
-        let plan_details_now = flush_probes
+        let listing = match &input {
+            Input::Complete { token, .. } => {
+                matches!(self.jobs.get(token), Some(Job::Listing { .. }))
+            }
+            Input::Collected { results } => {
+                !results.is_empty()
+                    && results
+                        .iter()
+                        .all(|row| matches!(self.jobs.get(&row.token), Some(Job::Listing { .. })))
+            }
+            _ => false,
+        };
+        // Only batched listings can lack a scheduled flush. Ordinary reads keep
+        // the previous candidates until their replacements have verification state.
+        let publish = !listing && self.sources.publication.take().is_some();
+        let plan_details_now = publish
+            || flush_probes
             || schedule_publication
             || match &input {
                 Input::Complete { token, .. } => matches!(
@@ -295,6 +397,9 @@ impl Pipeline {
                 Command::Board
                     | Command::Sources
                     | Command::RoomSources
+                    | Command::WaitForFeed { .. }
+                    | Command::SourceGames { .. }
+                    | Command::Snapshot { .. }
                     | Command::FeedLink { .. }
                     | Command::CollectorPolling { .. }
                     | Command::Authorize { .. }
@@ -304,6 +409,10 @@ impl Pipeline {
             }
             _ => true,
         };
+        if publish && !self.schedule_dirty {
+            self.publish_discovery(at)?;
+            needs_planning = true;
+        }
         let sessions_before = self.sessions.sessions.len();
         if !self.stopped && !self.stopping {
             let times = self.store.partition_times()?;
@@ -316,8 +425,9 @@ impl Pipeline {
                 needs_planning = true;
             }
             if self.schedule_dirty
-                && matches!(&input,Input::Complete {token,..}
-                if matches!(self.jobs.get(token),Some(Job::Probe | Job::ProbeId | Job::Detail {..} | Job::Resolve {..})))
+                && (collected
+                    || matches!(&input,Input::Complete {token,..}
+                if matches!(self.jobs.get(token),Some(Job::Probe | Job::PrepareProbe | Job::ReleaseProbe { .. } | Job::ProbeId | Job::CancelledProbe { .. } | Job::Detail {..} | Job::Resolve {..}))))
             {
                 self.rebuild(at)?;
                 needs_planning = true;
@@ -330,7 +440,7 @@ impl Pipeline {
                 }
                 if json!(sources) != json!(self.config.sources) {
                     self.config.sources = sources;
-                    self.sources.detail_waiting = None;
+                    self.sources.invalidate_detail_inputs();
                     self.revision += 1;
                     self.discovery_enabled = true;
                     self.resolution_enabled = true;
@@ -380,6 +490,24 @@ impl Pipeline {
             }
             Input::Progress { token, value } => self.progress(token, value, at, &mut batch)?,
             Input::Complete { token, result } => self.complete(token, result, at, &mut batch)?,
+            Input::Collected { results } => {
+                let mut ready = Vec::new();
+                for SourceCompletion { token, result } in results {
+                    if !self.stopping
+                        && matches!(self.jobs.get(&token), Some(Job::Resolve { .. }))
+                        && let Some(Job::Resolve { original }) = self.jobs.remove(&token)
+                    {
+                        ready.push(self.take_resolution(original, token, result)?);
+                    } else {
+                        // A new listing can change which game owns the following results.
+                        if !ready.is_empty() {
+                            self.accept_details(ready.drain(..), at)?;
+                        }
+                        self.complete(token, result, at, &mut batch)?;
+                    }
+                }
+                self.accept_details(ready, at)?;
+            }
         }
         needs_planning |= sessions_before != self.sessions.sessions.len();
         if !self.stopping && !self.stopped && needs_planning {
@@ -389,10 +517,19 @@ impl Pipeline {
                     self.command(request, command, at, &mut batch)?;
                 }
             }
-            if !self.schedule_dirty {
+            if !self.schedule_dirty && (plan_details_now || self.sources.has_listing_capacity()) {
                 self.plan_sources(at, false, &mut batch)?;
             }
-            if plan_details_now && !self.schedule_dirty {
+            let combine_listings = listing
+                && self.sources.projection_dirty
+                && !self.schedule_dirty
+                && !self.sources.listings.is_empty()
+                && self.sources.publication.is_some_and(|when| match when {
+                    ListingPublication::OnDemand => true,
+                    ListingPublication::By(deadline) => at < deadline,
+                });
+            if !combine_listings && plan_details_now && !self.schedule_dirty {
+                self.sources.publication = None;
                 if flush_probes
                     && self.sources.details.is_empty()
                     && self.sources.detail_admissions >= 80
@@ -405,7 +542,8 @@ impl Pipeline {
                 .launch
                 .iter()
                 .any(|effect| matches!(effect, Effect::Schedule { .. }));
-            if self.metadata_pending.is_empty() && !schedule_launched {
+            let pending_pump = flush_probes && std::mem::take(&mut self.pending_probe_pump);
+            if !combine_listings && self.metadata_pending.is_empty() && !schedule_launched {
                 let maintenance_ready = !self.feeds.terminal.is_empty()
                     || !self.feeds.deferred.is_empty()
                     || !self.feeds.forced.is_empty();
@@ -417,7 +555,8 @@ impl Pipeline {
                 {
                     self.plan_probes(at, &mut batch)?;
                     self.pump_probes(at, &mut batch)?;
-                } else if (discovery_completion
+                } else if (publish
+                    || discovery_completion
                     || self.schedule_dirty
                     || self.candidates.values().any(|rows| !rows.is_empty())
                     || self.sources.projection_dirty)
@@ -430,6 +569,8 @@ impl Pipeline {
                     self.jobs.insert(token, Job::FlushProbes);
                     batch.launch.push(Effect::FlushProbes { token });
                 }
+            } else if pending_pump {
+                self.pump_probes(at, &mut batch)?;
             }
         }
         let invalidated: Vec<_> = self
@@ -443,11 +584,9 @@ impl Pipeline {
             .map(|(token, _)| *token)
             .collect();
         for token in invalidated {
-            self.feeds.active.remove(&token);
-            if !batch.cancel.contains(&token) {
-                batch.cancel.push(token);
+            if !self.probe_cancelling(&token) {
+                self.cancel_probe(token, false, at, &mut batch);
             }
-            self.revision += 1;
         }
         if !self.schedule_dirty && !self.stopping {
             let stale_details: Vec<_> = self
@@ -475,6 +614,19 @@ impl Pipeline {
                 self.revision += 1;
             }
         }
+        self.feed_waits.retain(|wait| {
+            let reply = if self.stopping || self.stopped {
+                json!({"kind":"ok"})
+            } else if self.first_feed_revision > wait.after {
+                json!({"kind":"feed-ready","revision":self.first_feed_revision})
+            } else if at >= wait.deadline {
+                json!({"kind":"ok"})
+            } else {
+                return true;
+            };
+            Self::reply(&mut batch, wait.request, reply);
+            false
+        });
         self.finish_stop(&mut batch)?;
         self.wake_version += 1;
         if needs_planning || self.stopping || self.stopped {
@@ -490,6 +642,7 @@ impl Pipeline {
     fn reply(batch: &mut Batch, request_id: u64, value: Reply) {
         batch.replies.push(CompletedRequest {
             request_id,
+            view_id: None,
             value: CompletedReply::Owned(value),
         });
     }
@@ -527,6 +680,8 @@ impl Pipeline {
             return Ok(());
         }
         if !force && self.last_schedule.is_some_and(|last| at - last < 30_000) {
+            self.discovery_enabled = true;
+            self.plan_sources(at, false, batch)?;
             if self.sources.details.is_empty() {
                 self.sources.detail_admissions = 0;
             }
@@ -563,6 +718,8 @@ impl Pipeline {
             membership_started: false,
             previous_coverage,
             force,
+            deadline: at + schedule::OPTIONAL_COVERAGE_MS,
+            current_ready: BTreeSet::new(),
         });
         if self.config.sources.iter().any(|source| {
             !matches!(
@@ -618,7 +775,11 @@ impl Pipeline {
                 .filter(|game| game.league == League::Ncaaf)
                 .filter_map(|game| game.season.map(|season| season as i64))
                 .collect();
-            for season in seasons {
+            let membership_allowed = self
+                .refresh
+                .as_ref()
+                .is_some_and(|refresh| at < refresh.deadline);
+            for season in seasons.into_iter().filter(|_| membership_allowed) {
                 let cached = self.store.membership(season)?;
                 if cached.is_some_and(|cached| {
                     at - cached.at < 24 * 3_600_000
@@ -672,6 +833,30 @@ impl Pipeline {
         Ok(())
     }
 
+    fn expire_refresh(&mut self, at: i64, batch: &mut Batch) -> Result<(), String> {
+        let Some(refresh) = self
+            .refresh
+            .as_ref()
+            .filter(|refresh| at >= refresh.deadline)
+        else {
+            return Ok(());
+        };
+        let expired: Vec<_> = refresh
+            .pending
+            .iter()
+            .filter(|token| matches!(self.jobs.get(token), Some(Job::Membership { .. })))
+            .copied()
+            .collect();
+        for token in expired {
+            self.jobs.remove(&token);
+            if let Some(refresh) = self.refresh.as_mut() {
+                refresh.pending.remove(&token);
+            }
+            batch.cancel.push(token);
+        }
+        self.advance_refresh(at, batch)
+    }
+
     fn progress(
         &mut self,
         token: Token,
@@ -679,13 +864,16 @@ impl Pipeline {
         at: i64,
         batch: &mut Batch,
     ) -> Result<(), String> {
-        if self.stopping || self.stopped {
+        if self.stopping || self.stopped || self.probe_cancelling(&token) {
             return Ok(());
         }
         if let Some(Job::Schedule { source }) = self.jobs.get(&token) {
             let source = source.clone();
             self.accept_schedule(&source, value, false, at, batch)?;
-        } else if let Some(job) = self.feeds.active.get_mut(&token) {
+        } else if matches!(self.jobs.get(&token), Some(Job::Probe | Job::PrepareProbe)) {
+            let Some(job) = self.feeds.active.get_mut(&token) else {
+                return Ok(());
+            };
             if job.revision == token.health_revision {
                 let active = value["kind"] == "active";
                 if active && self.feeds.protected_background.as_deref() == Some(job.key.as_str()) {
@@ -701,6 +889,24 @@ impl Pipeline {
         Ok(())
     }
 
+    fn take_resolution(
+        &mut self,
+        original: Observation,
+        token: Token,
+        mut result: Value,
+    ) -> Result<(Observation, String, Value), String> {
+        let (observation, game_id) = self
+            .sources
+            .details
+            .remove(&token)
+            .ok_or("Missing detail for active resolution")?;
+        self.ingest_metadata(&result)?;
+        if result.is_object() {
+            result["observation"] = json!(observation);
+        }
+        Ok((original, game_id, result))
+    }
+
     fn complete(
         &mut self,
         token: Token,
@@ -711,6 +917,56 @@ impl Pipeline {
         let Some(job) = self.jobs.remove(&token) else {
             return Ok(());
         };
+        if let Job::ReleaseProbe { outcome, .. } = job {
+            if !result.is_null() {
+                self.jobs.insert(
+                    token,
+                    Job::ReleaseProbe {
+                        outcome,
+                        retry_at: Some(at + 2000),
+                    },
+                );
+            } else if self.stopping {
+                self.feeds.active.remove(&token);
+            } else {
+                match outcome {
+                    ProbeRelease::Result(result) => self.finish_probe(token, result, at)?,
+                    ProbeRelease::Cancelled { requeue } => {
+                        self.finish_cancelled_probe(token, requeue, at)
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if self.config.preparation_concurrency.is_some()
+            && self
+                .feeds
+                .active
+                .get(&token)
+                .is_some_and(|job| job.target.is_some())
+        {
+            let release = match &job {
+                Job::CancelledProbe { requeue } => {
+                    Some(ProbeRelease::Cancelled { requeue: *requeue })
+                }
+                Job::PrepareProbe if self.stopping => {
+                    Some(ProbeRelease::Cancelled { requeue: false })
+                }
+                Job::PrepareProbe if result["kind"] != "prepared" => {
+                    Some(ProbeRelease::Result(if result["kind"] == "playable" {
+                        json!({"kind":"deferred","reason":"unverified","retryAfterMs":30000})
+                    } else {
+                        result.clone()
+                    }))
+                }
+                Job::Probe => Some(ProbeRelease::Result(result.clone())),
+                _ => None,
+            };
+            if let Some(outcome) = release {
+                self.release_probe(token, outcome, batch);
+                return Ok(());
+            }
+        }
         if self.stopping {
             self.sources.listings.remove(&token);
             self.sources.details.remove(&token);
@@ -748,9 +1004,14 @@ impl Pipeline {
                 }
                 self.advance_refresh(at, batch)?;
             }
-            Job::Listing { source } => {
+            Job::Listing { indices } => {
                 self.sources.listings.remove(&token);
-                self.accept_listing(source, result, at)?;
+                let results = match result {
+                    Value::Array(rows) if rows.len() == indices.len() => rows,
+                    error if sources::error_message(&error).is_some() => vec![error; indices.len()],
+                    _ => return Err("invalid listing batch".into()),
+                };
+                self.accept_listings(indices.into_iter().zip(results), at)?;
             }
             Job::Detail {
                 observation,
@@ -760,8 +1021,9 @@ impl Pipeline {
                 if sources::error_message(&result).is_some() {
                     self.accept_detail(observation, game_id, result, at)?;
                 } else {
+                    let mut result = result;
                     let enriched: Observation =
-                        serde_json::from_value(result["observation"].clone())
+                        serde_json::from_value(result["observation"].take())
                             .map_err(|error| error.to_string())?;
                     let matched = self.match_observation(&enriched, at, false);
                     let fresh_games: Vec<_> = self
@@ -792,18 +1054,20 @@ impl Pipeline {
                             next,
                             Job::Resolve {
                                 original: observation,
-                                observation: enriched.clone(),
-                                game_id: game_id.clone(),
                             },
                         );
+                        let payload = json!(enriched);
                         self.sources
                             .details
-                            .insert(next, (enriched.clone(), game_id.clone()));
+                            .insert(next, (enriched, game_id.clone()));
                         batch.launch.push(Effect::Resolve {
                             token: next,
                             game_id,
-                            observation: json!(enriched),
-                            body: result["body"].as_str().unwrap_or_default().into(),
+                            observation: payload,
+                            body: match result["body"].take() {
+                                Value::String(body) => body,
+                                _ => String::new(),
+                            },
                             at,
                         });
                     } else {
@@ -811,18 +1075,9 @@ impl Pipeline {
                     }
                 }
             }
-            Job::Resolve {
-                original,
-                observation,
-                game_id,
-            } => {
-                self.sources.details.remove(&token);
-                let mut result = result;
-                self.ingest_metadata(&result)?;
-                if result.is_object() {
-                    result["observation"] = json!(observation);
-                }
-                self.accept_detail(original, game_id, result, at)?;
+            Job::Resolve { original } => {
+                let row = self.take_resolution(original, token, result)?;
+                self.accept_details([row], at)?;
             }
             Job::OpenId { request, command } => {
                 if let Some(id) = result.as_str() {
@@ -842,41 +1097,37 @@ impl Pipeline {
                     self.feeds.active.remove(&token);
                 }
             }
-            Job::Probe => {
-                if let Some(job) = self.feeds.active.remove(&token) {
-                    if self.current_probe(&job, at) {
-                        let result = if sources::error_message(&result).is_some() {
-                            MediaCheckResult::Deferred {
-                                retry_after_ms: 300_000,
-                                reason: None,
-                                phase: None,
-                                timings: None,
-                            }
-                        } else {
-                            serde_json::from_value(result).map_err(|error| error.to_string())?
-                        };
-                        if matches!(&result,MediaCheckResult::Playable{proof,..}if !proof.valid()) {
-                            return Err("Invalid advancing video proof".into());
-                        }
-                        let rediscover = matches!(&result,MediaCheckResult::Unavailable {reason,..}
-                            if *reason == MediaFailureReason::Playback || matches!(self.feeds.terminal.get(&job.key),Some(Terminal {outcome:TerminalOutcome::Playable {..},..})));
-                        let persisted = self.feeds.accept(&job, result, at);
-                        if rediscover {
-                            self.rediscover_game(
-                                &job.candidate.game_id,
-                                &job.candidate.source_ids,
-                                at,
-                            )?;
-                        }
-                        if let Some(outcome) = persisted {
-                            self.save_check(&job.candidate, &job.owner, outcome)?;
-                        } else if self.feeds.playable(&job.key, at) {
-                            self.persist_working(&job.candidate, at)?;
-                        }
-                        self.revision += 1;
-                        self.pending_probe_pump = true;
-                    }
+            Job::PrepareProbe if result["kind"] == "prepared" => {
+                let current = self
+                    .feeds
+                    .active
+                    .get(&token)
+                    .is_some_and(|job| self.current_probe(job, at) && at < job.deadline);
+                self.jobs.insert(token, Job::ReadyProbe);
+                if current {
+                    let job = self
+                        .feeds
+                        .active
+                        .get_mut(&token)
+                        .expect("prepared attempt exists");
+                    job.screen = result
+                        .get("screen")
+                        .and_then(|screen| serde_json::from_value(screen.clone()).ok());
+                    job.stage = feeds::ProbeStage::Ready;
+                    job.active_phase = false;
+                    job.phase_at = at;
+                    self.revision += 1;
+                    self.pending_probe_pump = true;
+                } else {
+                    self.cancel_probe(token, false, at, batch);
                 }
+            }
+            Job::ReadyProbe => {
+                self.jobs.insert(token, Job::ReadyProbe);
+            }
+            Job::ReleaseProbe { .. } => unreachable!("release completion handled above"),
+            Job::Probe | Job::PrepareProbe => {
+                self.finish_probe(token, result, at)?;
             }
             Job::Metadata { locators } => {
                 self.metadata_scanned_revision = None;
@@ -897,23 +1148,22 @@ impl Pipeline {
                         return Err("Missing fixture locator persistence result".into());
                     }
                 }
-                self.project_candidates(at)?;
-                self.restore(at)?;
+                let reassignment = self.project_candidates(at)?;
+                self.prune_probe_keys();
+                self.restore(at, &reassignment)?;
             }
             Job::CloseSchedule => {}
+            Job::CancelledProbe { requeue } => {
+                self.finish_cancelled_probe(token, requeue, at);
+            }
             Job::Cancelled => {
                 self.sources.details.remove(&token);
             }
             Job::FlushProbes => {
                 if self.schedule_dirty {
                     self.rebuild(at)?;
-                } else if self.sources.projection_dirty {
-                    self.project_candidates(at)?;
-                    self.metadata_scanned_revision = None;
-                }
-                if self.pending_probe_pump {
-                    self.pending_probe_pump = false;
-                    self.pump_probes(at, batch)?;
+                } else {
+                    self.publish_discovery(at)?;
                 }
             }
             Job::DeferredDiscovery {
@@ -959,37 +1209,38 @@ impl Pipeline {
         );
         let mut partition: Partition =
             serde_json::from_value(result.clone()).map_err(|error| error.to_string())?;
-        partition.at = at;
-        if !result["history"].is_null() {
-            if let Some(previous) = previous.as_ref() {
-                let history_day = chrono::DateTime::from_timestamp_millis(
-                    self.last_schedule.unwrap_or(at) - 86_400_000,
-                )
-                .map(|date| date.format("%Y-%m-%d").to_string())
-                .unwrap_or_default();
-                let mut retained: Vec<_> = previous
-                    .games
-                    .iter()
-                    .cloned()
-                    .filter(|game| {
-                        game.date
-                            .as_ref()
-                            .is_some_and(|date| date.starts_with(&history_day))
-                            || game.lifecycle == GameLifecycle::Live
-                                && domain::feed_eligible(game, at)
-                    })
-                    .collect();
-                for game in partition.games {
-                    if let Some(index) = retained.iter().position(|prior| prior.id == game.id) {
-                        retained[index] = game;
-                    } else {
-                        retained.push(game);
-                    }
-                }
-                partition.games = retained;
-            }
+        if let Some(refresh) = self.refresh.as_mut() {
+            refresh.current_ready.insert(id.into());
         }
-        self.store.save_partition(id, &partition)?;
+        if !result["history"].is_null()
+            && let Some(previous) = previous.as_ref()
+        {
+            let history_day = chrono::DateTime::from_timestamp_millis(
+                self.last_schedule.unwrap_or(at) - 86_400_000,
+            )
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .unwrap_or_default();
+            let mut retained: Vec<_> = previous
+                .games
+                .iter()
+                .filter(|&game| {
+                    game.date
+                        .as_ref()
+                        .is_some_and(|date| date.starts_with(&history_day))
+                        || game.lifecycle == GameLifecycle::Live && domain::feed_eligible(game, at)
+                })
+                .cloned()
+                .collect();
+            for game in partition.games {
+                if let Some(index) = retained.iter().position(|prior| prior.id == game.id) {
+                    retained[index] = game;
+                } else {
+                    retained.push(game);
+                }
+            }
+            partition.games = retained;
+        }
+        self.store.save_partition(id, &partition, at)?;
         let partition = self
             .store
             .partition(id)?
@@ -1054,16 +1305,14 @@ impl Pipeline {
         if changed || !was_fresh || coverage_settled && covered_before != covered_after {
             self.schedule_dirty = true;
         }
-        if coverage_settled {
-            if let Some(refresh) = &mut self.refresh {
-                if covered_after {
-                    refresh.previous_coverage.insert(id.into());
-                } else {
-                    refresh.previous_coverage.remove(id);
-                }
+        if coverage_settled && let Some(refresh) = &mut self.refresh {
+            if covered_after {
+                refresh.previous_coverage.insert(id.into());
+            } else {
+                refresh.previous_coverage.remove(id);
             }
         }
-        self.partition_times.insert(id.to_owned(), at);
+        self.partition_times.insert(id.to_owned(), partition.at);
         self.revision += 1;
         if !self.schedule_dirty {
             self.discovery_enabled = true;
@@ -1094,26 +1343,27 @@ impl Pipeline {
     }
 
     fn rebuild(&mut self, at: i64) -> Result<(), String> {
+        self.sources.invalidate_detail_inputs();
         self.schedule_dirty = false;
         self.metadata_scanned_revision = None;
         let previous_games = self.games.clone();
         self.partition_times = self.store.partition_times()?;
         let mut partitions = Vec::new();
         for source in &self.config.schedules {
-            if let Some(id) = source["id"].as_str() {
-                if let Some(partition) = self.store.partition(id)? {
-                    partitions.push((
-                        !self.errors.contains_key(id) && at - partition.at <= 90_000,
-                        partition,
-                    ));
-                }
+            if let Some(id) = source["id"].as_str()
+                && let Some(partition) = self.store.partition(id)?
+            {
+                partitions.push((
+                    !self.errors.contains_key(id) && at - partition.at <= 90_000,
+                    partition,
+                ));
             }
         }
         partitions.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.at.cmp(&a.1.at)));
         self.games = matching::merge_schedule_partitions(
             &partitions
                 .into_iter()
-                .map(|(_, partition)| partition.games)
+                .map(|(_, partition)| partition.games.clone())
                 .collect::<Vec<_>>(),
         );
         let finals = self.store.finals()?;
@@ -1124,50 +1374,54 @@ impl Pipeline {
                 game.partitions = partitions;
             }
         }
-        for game in finals {
+        for game in finals.iter() {
             if game.grace_ends_at.is_some_and(|deadline| at < deadline)
                 && !self.games.iter().any(|row| row.id == game.id)
             {
-                self.games.push(game);
+                self.games.push(game.clone());
             }
         }
         let mut memberships = BTreeMap::new();
         for game in &mut self.games {
-            if game.league == League::Ncaaf {
-                if let Some(season) = game.season {
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        memberships.entry(season as i64)
-                    {
-                        entry.insert(self.store.membership(season as i64)?);
-                    }
-                    if let Some(membership) =
-                        memberships.get(&(season as i64)).and_then(Option::as_ref)
-                    {
-                        if let GameKind::Matchup { home, away, .. } = &mut game.kind {
-                            for team in [home, away] {
-                                if let Some(subdivision) = team.id.as_deref().and_then(|id| {
-                                    membership.teams.get(id.trim_start_matches("espn:ncaaf:"))
-                                }) {
-                                    team.membership = Some(TeamMembership {
-                                        subdivision: *subdivision,
-                                        season: membership.season,
-                                        observed_at: membership.at,
-                                        source: "espn-core".into(),
-                                    });
-                                }
-                            }
+            if game.league == League::Ncaaf
+                && let Some(season) = game.season
+            {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    memberships.entry(season as i64)
+                {
+                    entry.insert(self.store.membership(season as i64)?);
+                }
+                if let Some(membership) = memberships.get(&(season as i64)).and_then(Option::as_ref)
+                    && let GameKind::Matchup { home, away, .. } = &mut game.kind
+                {
+                    for team in [home, away] {
+                        if let Some(subdivision) = team.id.as_deref().and_then(|id| {
+                            membership.teams.get(id.trim_start_matches("espn:ncaaf:"))
+                        }) {
+                            Arc::make_mut(team).membership = Some(TeamMembership {
+                                subdivision: *subdivision,
+                                season: membership.season,
+                                observed_at: membership.at,
+                                source: "espn-core".into(),
+                            });
                         }
                     }
                 }
             }
         }
-        self.current_matcher
-            .replace(SourceEventMatcher::new(&self.games, MatchMode::Current));
-        self.inventory_matcher.replace(SourceEventMatcher::new(
-            &self.games,
-            MatchMode::InventoryLive,
-        ));
         if previous_games != self.games {
+            self.sources.listing_day = None;
+            self.game_preparation = Arc::new(matching::GamePreparation::new(&self.games));
+            self.current_matcher
+                .replace(SourceEventMatcher::with_preparation(
+                    Arc::clone(&self.game_preparation),
+                    MatchMode::Current,
+                ));
+            self.inventory_matcher
+                .replace(SourceEventMatcher::with_preparation(
+                    Arc::clone(&self.game_preparation),
+                    MatchMode::InventoryLive,
+                ));
             self.sources.detail_waiting = None;
         }
         let retired: Vec<_> = self
@@ -1190,24 +1444,29 @@ impl Pipeline {
             self.feeds.invalidate(&key);
             self.feeds.decoded.remove(&key);
             let hash = hex::encode(Sha256::digest(key.as_bytes()));
-            if let Ok(parts) = serde_json::from_str::<Vec<String>>(&key) {
-                if let Some(game_id) = parts.first() {
-                    self.store.remove_feed_check(game_id, &hash)?;
-                    self.store.replace_working_identity(game_id, &hash, &[])?;
-                    self.restored_working.retain(|feed| {
-                        feed.candidate.game_id != *game_id || feed.identity_hash != hash
-                    });
-                }
+            if let Ok(parts) = serde_json::from_str::<Vec<String>>(&key)
+                && let Some(game_id) = parts.first()
+            {
+                self.store.remove_feed_check(game_id, &hash)?;
+                self.store.replace_working_identity(game_id, &hash, &[])?;
+                self.restored_working.retain(|feed| {
+                    feed.candidate.game_id != *game_id || feed.identity_hash != hash
+                });
             }
         }
-        self.project_candidates(at)?;
-        self.restore(at)?;
-        for observation in self.store.observations()? {
-            self.store.observe(
-                &observation,
-                &self.match_observation(&observation, at, false),
-            )?;
-        }
+        let reassignment = self.project_candidates(at)?;
+        self.prune_probe_keys();
+        self.restore(at, &reassignment)?;
+        let matches = self
+            .store
+            .observations()?
+            .iter()
+            .map(|observation| {
+                let result = self.match_observation(observation, at, false);
+                (observation.id.clone(), result)
+            })
+            .collect::<Vec<_>>();
+        self.store.update_observation_matches(&matches)?;
         self.revision += 1;
         self.last_restore_day = domain::feed_calendar_day(at);
         if self.schedule_promotes_discovery {
@@ -1218,43 +1477,144 @@ impl Pipeline {
     }
 
     fn schedule_fresh(&self, game: &Game, at: i64) -> bool {
-        let keys = game
-            .partitions
-            .clone()
-            .filter(|keys| !keys.is_empty())
-            .unwrap_or_else(|| {
-                self.config
-                    .schedules
-                    .iter()
-                    .filter(|source| source["league"] == json!(game.league))
-                    .filter_map(|source| source["id"].as_str().map(str::to_owned))
-                    .collect()
-            });
-        keys.iter().any(|key| {
+        let fresh = |key: &str| {
             !self.errors.contains_key(key)
                 && self
                     .partition_times
                     .get(key)
                     .is_some_and(|checked| at - *checked <= 90_000)
-        })
+        };
+        if let Some(keys) = game.partitions.as_deref().filter(|keys| !keys.is_empty()) {
+            return keys.iter().any(|key| fresh(key));
+        }
+        let league = json!(game.league);
+        self.config
+            .schedules
+            .iter()
+            .filter(|source| source["league"] == league)
+            .filter_map(|source| source["id"].as_str())
+            .any(fresh)
     }
     fn feed_game(&self, game: &Game, at: i64) -> bool {
         self.schedule_fresh(game, at)
             && (domain::feed_eligible(game, at) || domain::combat_listing_feed_eligible(game, at))
     }
+    pub(super) fn uncovered_feed_games(&self, at: i64) -> BTreeSet<String> {
+        self.uncovered_from(
+            self.games.iter().filter(|game| self.feed_game(game, at)),
+            at,
+        )
+    }
+
+    fn uncovered_from<'a>(
+        &self,
+        games: impl Iterator<Item = &'a Game>,
+        at: i64,
+    ) -> BTreeSet<String> {
+        games
+            .filter(|game| self.game_uncovered(game, at))
+            .map(|game| game.id.clone())
+            .collect()
+    }
+    fn has_playable_check(&self, game: &Game, at: i64) -> bool {
+        if self.feeds.terminal.is_empty() {
+            return false;
+        }
+        let prefix = format!("[{},", json!(game.id));
+        self.feeds
+            .terminal
+            .range(prefix.clone()..)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .any(|(key, entry)| self.feeds.playable_until(key, entry, at).is_some())
+    }
+    fn game_uncovered(&self, game: &Game, at: i64) -> bool {
+        !self.has_playable_check(game, at)
+            || !self
+                .candidates
+                .get(&game.id)
+                .into_iter()
+                .flatten()
+                .any(|candidate| {
+                    let key = self.key(candidate);
+                    self.feeds.playable(&key, at) && self.current_route(candidate, &key, at)
+                })
+    }
+
     fn owner(&self, game: &Game) -> FeedOwner {
         domain::working_feed_owner(game, game.partitions.as_deref().unwrap_or(&[]))
     }
     pub fn key(&self, candidate: &Candidate) -> String {
-        let wire = json!(candidate.locator).to_string();
-        let identity = self
-            .fixture_identities
-            .get(&wire)
-            .cloned()
+        #[cfg(test)]
+        self.key_reads.set(self.key_reads.get() + 1);
+        if let Some(cached) = self
+            .probe_keys
+            .borrow()
+            .games
+            .get(&candidate.game_id)
+            .and_then(|rows| rows.get(&candidate.id))
+            .filter(|cached| cached.locator == candidate.locator)
+        {
+            return cached.key.clone();
+        }
+        let identity = (!self.fixture_identities.is_empty())
+            .then(|| {
+                self.fixture_identities
+                    .get(&json!(candidate.locator).to_string())
+                    .cloned()
+            })
+            .flatten()
             .unwrap_or_else(|| domain::provider_probe_identity(&candidate.locator));
-        json!([candidate.game_id, identity]).to_string()
+        let key = json!([candidate.game_id, identity]).to_string();
+        let mut cache = self.probe_keys.borrow_mut();
+        let replacing = cache
+            .games
+            .get(&candidate.game_id)
+            .is_some_and(|rows| rows.contains_key(&candidate.id));
+        if replacing || cache.count < MAX_PROBE_KEYS {
+            cache
+                .games
+                .entry(candidate.game_id.clone())
+                .or_default()
+                .insert(
+                    candidate.id.clone(),
+                    ProbeKey {
+                        locator: candidate.locator.clone(),
+                        key: key.clone(),
+                    },
+                );
+            if !replacing {
+                cache.count += 1;
+            }
+        }
+        key
+    }
+    fn prune_probe_keys(&self) {
+        let mut cache = self.probe_keys.borrow_mut();
+        cache.games.retain(|game_id, rows| {
+            let Some(candidates) = self.candidates.get(game_id) else {
+                return false;
+            };
+            let current: BTreeMap<_, _> = candidates
+                .iter()
+                .map(|candidate| (candidate.id.as_str(), &candidate.locator))
+                .collect();
+            rows.retain(|id, cached| {
+                current
+                    .get(id.as_str())
+                    .is_some_and(|locator| **locator == cached.locator)
+            });
+            !rows.is_empty()
+        });
+        cache.count = cache.games.values().map(BTreeMap::len).sum();
     }
     fn persistable(&self, locator: &CandidateLocator) -> bool {
+        if self.fixture_persistable.is_empty() {
+            return !self
+                .config
+                .fixture_operations
+                .contains("persistableLocator")
+                && domain::persistable_locator(locator);
+        }
         self.fixture_persistable
             .get(&json!(locator).to_string())
             .copied()
@@ -1267,6 +1627,14 @@ impl Pipeline {
             })
     }
     fn metadata_needed(&self, locator: &CandidateLocator) -> bool {
+        if !self.config.fixture_operations.contains("probeIdentity")
+            && !self
+                .config
+                .fixture_operations
+                .contains("persistableLocator")
+        {
+            return false;
+        }
         let wire = json!(locator).to_string();
         self.config.fixture_operations.contains("probeIdentity")
             && !self.fixture_identities.contains_key(&wire)
@@ -1322,6 +1690,7 @@ impl Pipeline {
         Ok(())
     }
     fn ingest_metadata(&mut self, result: &Value) -> Result<(), String> {
+        *self.probe_keys.get_mut() = ProbeKeyCache::default();
         for (wire, identity) in result["identities"]
             .as_object()
             .into_iter()
@@ -1352,6 +1721,10 @@ impl Pipeline {
         hex::encode(Sha256::digest(self.key(candidate).as_bytes()))
     }
     fn current_candidate(&self, candidate: &Candidate, at: i64) -> bool {
+        self.current_route(candidate, &self.key(candidate), at)
+    }
+
+    fn current_route(&self, candidate: &Candidate, key: &str, at: i64) -> bool {
         let Some(game) = self.games.iter().find(|game| game.id == candidate.game_id) else {
             return false;
         };
@@ -1363,15 +1736,16 @@ impl Pipeline {
         if locator_game(&candidate.locator).is_some_and(|id| id != game.id) {
             return false;
         }
-        let key = self.key(candidate);
-        let retained=self.feeds.terminal.get(&key).is_some_and(|terminal|matches!(terminal.outcome,TerminalOutcome::Playable{checked_at,..}if checked_at<=at+60_000)&&domain::feed_owner_matches(&terminal.owner,&candidate.game_id,game));
         if at - candidate.observed_at > sources::ACTIVE_DISCOVERY_MS
             && !candidate.source_ids.iter().any(|source| {
                 self.publication_deadlines
                     .get(&format!("{source}:{key}"))
                     .is_some_and(|deadline| *deadline >= at)
             })
-            && !retained
+            && !self.feeds.terminal.get(key).is_some_and(|terminal| {
+                matches!(terminal.outcome, TerminalOutcome::Playable { checked_at, .. } if checked_at <= at + 60_000)
+                    && domain::feed_owner_matches(&terminal.owner, &candidate.game_id, game)
+            })
             && !self.restored_working.iter().any(|feed| {
                 feed.candidate.game_id == candidate.game_id
                     && feed.candidate.id == candidate.id
@@ -1386,10 +1760,17 @@ impl Pipeline {
             .source_ids
             .iter()
             .any(|id| self.config.sources.iter().any(|source| source.id == *id))
-            && domain::feed_owner_matches(&self.owner(game), &candidate.game_id, game)
+            && (game.date.is_some()
+                || !matches!(
+                    game.kind,
+                    GameKind::Combat { .. } | GameKind::Wrestling { .. }
+                ))
     }
 
     fn retained_playable(&self, candidate: &Candidate, at: i64) -> bool {
+        if self.feeds.terminal.is_empty() {
+            return false;
+        }
         let key = self.key(candidate);
         let Some(Terminal {
             owner,
@@ -1453,7 +1834,7 @@ impl Pipeline {
                     rows.iter().any(|candidate| {
                         candidate.id == job.candidate.id
                             && self.key(candidate) == job.key
-                            && (self.current_candidate(candidate, at)
+                            && (self.current_route(candidate, &job.key, at)
                                 || (awaiting_schedule
                                     && candidate.source_ids.iter().any(|id| {
                                         self.config.sources.iter().any(|source| source.id == *id)
@@ -1464,23 +1845,19 @@ impl Pipeline {
 
     fn project_browser_candidates(
         &mut self,
-        kind: &str,
-        details: &[DetailEvidence],
+        entry: &AssignmentCatalog,
+        details: &observations::Details,
+        fresh_by_id: &std::collections::HashMap<&str, &Game>,
         at: i64,
         projected: &mut BTreeMap<String, Vec<Candidate>>,
     ) -> Result<(), String> {
-        let history = self.store.catalog(kind)?;
+        let kind = entry.kind;
+        let history = &entry.history;
         let current = &history["current"]["catalog"];
         let current_urls: BTreeSet<_> = catalog::rows(&current["events"])
             .iter()
             .map(|event| catalog::text(&event["url"]))
             .collect();
-        let bindings = self.store.source_event_bindings()?;
-        let current_view = if history["current"].is_null() {
-            Value::Null
-        } else {
-            catalog::catalog_view(kind, &history["current"], &self.games, at, &bindings)?
-        };
         let keys = if current["state"]["kind"] == "complete" {
             vec!["current"]
         } else if kind == "sportsurge-v2" {
@@ -1489,8 +1866,8 @@ impl Pipeline {
             vec!["lastComplete", "current"]
         };
         let mut replaced = BTreeSet::new();
-        let mut matcher = SourceEventMatcher::new(
-            &self.games,
+        let mut matcher = SourceEventMatcher::with_preparation(
+            Arc::clone(&self.game_preparation),
             if kind == "sportsurge-v2" {
                 MatchMode::InventoryLive
             } else {
@@ -1513,44 +1890,30 @@ impl Pipeline {
                 }
                 let observation =
                     catalog::event_observation(kind, event, catalog::number(&category["at"]))?;
-                let evidence = serde_json::from_value(catalog::event_evidence(kind, event, at))
-                    .map_err(|error| error.to_string())?;
+                let evidence = catalog::event_evidence(kind, event, at);
                 let decision = matcher.match_event(
                     &observation,
                     &evidence,
                     at,
                     self.observation_deadlines.get(&observation.id).copied(),
                 );
+                let detail = details.get(&observation.id);
                 let assigned = decision
                     .match_result()
                     .game_id()
                     .map(str::to_owned)
                     .or_else(|| {
-                        details
-                            .iter()
-                            .find(|detail| detail.observation_id == observation.id)
+                        detail
                             .and_then(|detail| detail.last_success.as_ref())
                             .and_then(|success| success.publication.as_ref())
                             .map(|publication| publication.event.game_id.clone())
                     });
-                let Some(game) = assigned.as_ref().and_then(|id| {
-                    self.games
-                        .iter()
-                        .find(|game| game.id == *id && self.feed_game(game, at))
-                }) else {
+                let Some(&game) = assigned.as_deref().and_then(|id| fresh_by_id.get(id)) else {
                     continue;
                 };
-                if catalog::rows(&current_view["games"]).iter().any(|row| {
-                    row["id"] == event["id"]
-                        && row["url"] == event["url"]
-                        && row["gameId"].is_string()
-                        && row["gameId"] != json!(game.id)
-                }) {
+                if entry.assigned_elsewhere(event, &game.id) {
                     continue;
                 }
-                let detail = details
-                    .iter()
-                    .find(|detail| detail.observation_id == observation.id);
                 let handoff =
                     key == "current" || current["categories"][league]["kind"] == "pending";
                 let detail_at = catalog::number(&event["detail"]["at"]);
@@ -1603,6 +1966,9 @@ impl Pipeline {
                             .collect();
                     }
                 }
+                for candidate in &mut candidates {
+                    crate::identity::attach_expected(&mut candidate.locator, game);
+                }
                 if fresh {
                     replaced.insert(url.to_owned());
                 }
@@ -1619,8 +1985,7 @@ impl Pipeline {
         Ok(())
     }
 
-    fn restore(&mut self, at: i64) -> Result<(), String> {
-        let reassignment = self.reassignment_context(at)?;
+    fn restore(&mut self, at: i64, reassignment: &ReassignmentContext) -> Result<(), String> {
         let mut groups: BTreeMap<(String, String), Vec<WorkingFeed>> = BTreeMap::new();
         for feed in std::mem::take(&mut self.restored_working) {
             groups
@@ -1628,6 +1993,7 @@ impl Pipeline {
                 .or_default()
                 .push(feed);
         }
+        let mut repairs = Vec::new();
         for ((game_id, hash), rows) in groups {
             let first = &rows[0];
             let game = self.games.iter().find(|game| game.id == game_id).cloned();
@@ -1677,7 +2043,7 @@ impl Pipeline {
                     {
                         continue;
                     }
-                    if self.catalog_reassigned_in(&feed.candidate, &reassignment)? {
+                    if self.catalog_reassigned_in(&feed.candidate, reassignment)? {
                         continue;
                     }
                     if let Some(game) = game.as_ref().filter(|game| {
@@ -1711,22 +2077,21 @@ impl Pipeline {
                             None => true,
                         };
                         if feed.version == 2
-                            && at - feed.checked_at < feeds::WORKING_FRESH_MS
+                            && at - feed.checked_at < verification_policy().working_recheck_ms
                             && replace
+                            && let WorkingProof::Advancing(proof) = &feed.proof
                         {
-                            if let WorkingProof::Advancing(proof) = &feed.proof {
-                                self.feeds.terminal.insert(
-                                    key,
-                                    Terminal {
-                                        owner: feed.owner.clone(),
-                                        outcome: TerminalOutcome::Playable {
-                                            checked_at: feed.checked_at,
-                                            proof: proof.clone(),
-                                            timings: None,
-                                        },
+                            self.feeds.terminal.insert(
+                                key,
+                                Terminal {
+                                    owner: feed.owner.clone(),
+                                    outcome: TerminalOutcome::Playable {
+                                        checked_at: feed.checked_at,
+                                        proof: proof.clone(),
+                                        timings: None,
                                     },
-                                );
-                            }
+                                },
+                            );
                         }
                         if !self
                             .sources
@@ -1742,9 +2107,8 @@ impl Pipeline {
                     accepted.push(feed);
                 }
             }
-            if json!(accepted) != json!(rows) {
-                self.store
-                    .replace_working_identity(&game_id, &hash, &accepted)?;
+            if accepted != rows {
+                repairs.push((game_id.clone(), hash, accepted.clone()));
             }
             if accepted.is_empty() {
                 let key = self.key(&first.candidate);
@@ -1760,7 +2124,9 @@ impl Pipeline {
             }
             self.restored_working.extend(accepted);
         }
+        self.store.repair_working_identities(&repairs)?;
         let checks = std::mem::take(&mut self.restored_checks);
+        let mut routes = std::collections::HashMap::new();
         for check in checks {
             let Some(game) = self.games.iter().find(|game| game.id == check.game_id) else {
                 self.restored_checks.push(check);
@@ -1770,15 +2136,20 @@ impl Pipeline {
                 self.restored_checks.push(check);
                 continue;
             }
-            let Some(candidate) = self
-                .candidates
-                .get(&game.id)
-                .and_then(|rows| {
-                    rows.iter()
-                        .find(|candidate| self.hash(candidate) == check.identity_hash)
-                })
-                .cloned()
-            else {
+            let candidates = self.candidates.get(&game.id);
+            let by_hash = routes.entry(game.id.as_str()).or_insert_with(|| {
+                let mut index = std::collections::HashMap::new();
+                if let Some(candidates) = candidates {
+                    index.reserve(candidates.len());
+                    for candidate in candidates {
+                        let key = self.key(candidate);
+                        let hash = hex::encode(Sha256::digest(key.as_bytes()));
+                        index.entry(hash).or_insert((candidate, key));
+                    }
+                }
+                index
+            });
+            let Some((candidate, key)) = by_hash.get(&check.identity_hash) else {
                 self.restored_checks.push(check);
                 continue;
             };
@@ -1789,7 +2160,7 @@ impl Pipeline {
                     .remove_feed_check(&check.game_id, &check.identity_hash)?;
                 continue;
             }
-            let key = self.key(&candidate);
+            let key = key.clone();
             match check.outcome {
                 FeedCheckOutcome::Unavailable {
                     checked_at,
@@ -1826,7 +2197,7 @@ impl Pipeline {
                         self.feeds.deferred.insert(
                             key,
                             feeds::Deferred {
-                                candidate,
+                                candidate: (*candidate).clone(),
                                 owner: check.owner,
                                 since: checked_at,
                                 until: retry_at,
@@ -1851,24 +2222,26 @@ impl Pipeline {
                 continue;
             }
             let history = self.store.catalog(kind)?;
-            if history["current"].is_null() {
-                continue;
-            }
-            let view =
-                catalog::catalog_view(kind, &history["current"], &self.games, at, &bindings)?;
             let mut assignments: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-            for row in catalog::rows(&view["games"]) {
-                if let Some(game) = row["gameId"].as_str() {
+            for (event, decision) in catalog::catalog_matches(
+                kind,
+                &history["current"],
+                &self.game_preparation,
+                at,
+                &bindings,
+                &std::collections::HashMap::new(),
+            )? {
+                if let Some(game) = decision.match_result().game_id() {
                     assignments
                         .entry((
-                            catalog::text(&row["id"]).into(),
-                            catalog::text(&row["url"]).into(),
+                            catalog::text(&event["id"]).into(),
+                            catalog::text(&event["url"]).into(),
                         ))
                         .or_default()
                         .insert(game.into());
                 }
             }
-            let mut published = BTreeSet::new();
+            let mut published = std::collections::HashSet::new();
             for event in catalog::rows(&history["current"]["catalog"]["events"]) {
                 if history["current"]["catalog"]["categories"][catalog::text(&event["league"])]["kind"]
                     != "collected"
@@ -1881,8 +2254,12 @@ impl Pipeline {
                 )) {
                     for game in games {
                         for candidate in catalog::event_candidates(kind, event, game)? {
-                            published
-                                .insert(json!([game, candidate.id, candidate.locator]).to_string());
+                            published.insert((
+                                game.clone(),
+                                candidate.id,
+                                crate::identity::publication_locator(&candidate.locator)
+                                    .into_owned(),
+                            ));
                         }
                     }
                 }
@@ -1902,7 +2279,18 @@ impl Pipeline {
         candidate: &Candidate,
         context: &ReassignmentContext,
     ) -> Result<bool, String> {
-        let publication = json!([candidate.game_id, candidate.id, candidate.locator]).to_string();
+        if !context
+            .0
+            .iter()
+            .any(|entry| candidate.source_ids.iter().any(|id| id == entry.kind))
+        {
+            return Ok(false);
+        }
+        let publication = (
+            candidate.game_id.clone(),
+            candidate.id.clone(),
+            crate::identity::publication_locator(&candidate.locator).into_owned(),
+        );
         if context.0.iter().any(|entry| {
             candidate
                 .source_ids
@@ -1924,14 +2312,7 @@ impl Pipeline {
                 {
                     continue;
                 }
-                if !entry
-                    .assignments
-                    .get(&(
-                        catalog::text(&event["id"]).into(),
-                        catalog::text(&event["url"]).into(),
-                    ))
-                    .is_some_and(|games| games.iter().any(|game| game != &candidate.game_id))
-                {
+                if !entry.assigned_elsewhere(event, &candidate.game_id) {
                     continue;
                 }
                 match &candidate.locator {
@@ -1954,7 +2335,11 @@ impl Pipeline {
                                         .iter()
                                         .any(|row| {
                                             row.id == candidate.id
-                                                && row.locator == candidate.locator
+                                                && crate::identity::publication_locator(
+                                                    &row.locator,
+                                                ) == crate::identity::publication_locator(
+                                                    &candidate.locator,
+                                                )
                                         })
                                 {
                                     return Ok(true);
@@ -1968,22 +2353,7 @@ impl Pipeline {
         Ok(false)
     }
 
-    fn retire_proof(&mut self, candidate: &Candidate) -> Result<(), String> {
-        let key = self.key(candidate);
-        let hash = self.hash(candidate);
-        self.feeds.terminal.remove(&key);
-        self.feeds.invalidate(&key);
-        self.feeds.decoded.remove(&key);
-        self.store.remove_feed_check(&candidate.game_id, &hash)?;
-        self.store
-            .replace_working_identity(&candidate.game_id, &hash, &[])?;
-        self.restored_working.retain(|feed| {
-            feed.candidate.game_id != candidate.game_id || feed.identity_hash != hash
-        });
-        Ok(())
-    }
-
-    fn demand(&self, at: i64) -> BTreeSet<String> {
+    fn requested_games(&self, at: i64) -> BTreeSet<String> {
         let mut demand: BTreeSet<_> = self
             .feeds
             .check_targets
@@ -1997,18 +2367,93 @@ impl Pipeline {
                 .values()
                 .map(|owned| owned.value.game_id.clone()),
         );
+        demand
+    }
+
+    fn demand(&self, at: i64) -> BTreeSet<String> {
+        let mut demand = self.requested_games(at);
         for game in &self.games {
             if game.lifecycle == GameLifecycle::Live
                 && self.feed_game(game, at)
+                && !demand.contains(&game.id)
                 && !self.candidates.get(&game.id).is_some_and(|rows| {
-                    rows.iter()
-                        .any(|candidate| self.feeds.playable(&self.key(candidate), at))
+                    !self.feeds.terminal.is_empty()
+                        && rows
+                            .iter()
+                            .any(|candidate| self.feeds.playable(&self.key(candidate), at))
                 })
             {
                 demand.insert(game.id.clone());
             }
         }
         demand
+    }
+
+    fn finish_probe(&mut self, token: Token, result: Value, at: i64) -> Result<(), String> {
+        if let Some(job) = self.feeds.active.remove(&token)
+            && self.current_probe(&job, at)
+        {
+            let result = if sources::error_message(&result).is_some() {
+                MediaCheckResult::Deferred {
+                    retry_after_ms: 300_000,
+                    reason: None,
+                    phase: None,
+                    timings: None,
+                }
+            } else {
+                serde_json::from_value(result).map_err(|error| error.to_string())?
+            };
+            if matches!(&result,MediaCheckResult::Playable{proof,..}if !proof.valid()) {
+                return Err("Invalid advancing video proof".into());
+            }
+            let rediscover = matches!(&result,MediaCheckResult::Unavailable {reason,..}
+                            if *reason == MediaFailureReason::Playback || matches!(self.feeds.terminal.get(&job.key),Some(Terminal {outcome:TerminalOutcome::Playable {..},..})));
+            let game = self
+                .games
+                .iter()
+                .find(|game| game.id == job.candidate.game_id);
+            let first_feed = matches!(result, MediaCheckResult::Playable { .. })
+                && game.is_some_and(|game| self.game_uncovered(game, at));
+            let uncovered_kickoff = game.and_then(|game| {
+                let start = game.kickoff()?;
+                let retry = match result {
+                    MediaCheckResult::Deferred { .. } => {
+                        job.incomplete_attempts > 0
+                            && (game.lifecycle == GameLifecycle::Scheduled || start <= at)
+                    }
+                    MediaCheckResult::Unavailable {
+                        reason:
+                            MediaFailureReason::NoFeed
+                            | MediaFailureReason::Timeout
+                            | MediaFailureReason::Upstream
+                            | MediaFailureReason::NotFound,
+                        ..
+                    } => {
+                        game.lifecycle == GameLifecycle::Scheduled
+                            && at < start
+                            && feeds::scheduled_priority(start).contains(&at)
+                    }
+                    _ => false,
+                };
+                (retry && self.game_uncovered(game, at)).then_some(start)
+            });
+            let persisted = self.feeds.accept(&job, result, at, uncovered_kickoff);
+            if rediscover {
+                self.rediscover_game(&job.candidate.game_id, &job.candidate.source_ids, at)?;
+            }
+            if let Some(outcome) = persisted {
+                self.save_check(&job.candidate, &job.owner, outcome)?;
+            } else if self.feeds.playable(&job.key, at) {
+                self.persist_working(&job.candidate.game_id, &job.key)?;
+            }
+            self.revision += 1;
+            if first_feed && self.feeds.playable(&job.key, at) {
+                self.first_feed_revision = self.revision;
+            }
+            self.pending_probe_pump = true;
+        }
+
+        Ok(())
     }
 
     fn launch_probe(
@@ -2040,13 +2485,26 @@ impl Pipeline {
             game_day,
         };
         job.target = Some(target.clone());
-        job.deadline = at + 60_000;
-        self.jobs.insert(token, Job::Probe);
-        batch.launch.push(Effect::Verify {
-            token,
-            locator: json!(job.candidate.locator),
-            target: json!(target),
-        });
+        job.deadline = at + feeds::PROBE_STAGE_MS;
+        let locator = json!(job.candidate.locator);
+        let target = json!(target);
+        if self.config.preparation_concurrency.is_some() {
+            job.stage = feeds::ProbeStage::Preparing;
+            self.jobs.insert(token, Job::PrepareProbe);
+            batch.launch.push(Effect::PrepareVerification {
+                token,
+                locator,
+                target,
+            });
+        } else {
+            job.stage = feeds::ProbeStage::Decoding;
+            self.jobs.insert(token, Job::Probe);
+            batch.launch.push(Effect::Verify {
+                token,
+                locator,
+                target,
+            });
+        }
         Ok(())
     }
     fn rediscover_game(
@@ -2055,17 +2513,17 @@ impl Pipeline {
         source_ids: &[String],
         at: i64,
     ) -> Result<(), String> {
-        for observation in self.store.observations()? {
+        for observation in self.store.observations()?.iter() {
             if source_ids.contains(&observation.source_id)
                 && matching::detail_candidate_game_ids(&self.match_observation(
-                    &observation,
+                    observation,
                     at,
                     false,
                 ))
                 .iter()
                 .any(|id| id == game_id)
             {
-                self.sources.forced_details.insert(observation.id);
+                self.sources.forced_details.insert(observation.id.clone());
             }
         }
         self.sources.detail_waiting = None;
@@ -2116,114 +2574,211 @@ impl Pipeline {
         }
         Ok(())
     }
-    fn persist_working(&mut self, candidate: &Candidate, at: i64) -> Result<(), String> {
-        let key = self.key(candidate);
+    fn persist_working(&mut self, game_id: &str, key: &str) -> Result<(), String> {
+        let aliases = self
+            .candidates
+            .get(game_id)
+            .into_iter()
+            .flatten()
+            .filter(|row| self.key(row) == key)
+            .cloned()
+            .collect();
+        self.persist_working_group(game_id, key, aliases)
+    }
+
+    fn persist_working_group(
+        &mut self,
+        game_id: &str,
+        key: &str,
+        aliases: Vec<Candidate>,
+    ) -> Result<(), String> {
         let Some(Terminal {
             owner,
             outcome: TerminalOutcome::Playable {
                 checked_at, proof, ..
             },
-        }) = self.feeds.terminal.get(&key)
+        }) = self.feeds.terminal.get(key)
         else {
             return Ok(());
         };
-        let hash = self.hash(candidate);
-        let feeds: Vec<_> = self
-            .candidates
-            .get(&candidate.game_id)
+        let hash = hex::encode(Sha256::digest(key.as_bytes()));
+        let feeds: Vec<_> = aliases
             .into_iter()
-            .flatten()
-            .filter(|row| self.key(row) == key && self.persistable(&row.locator))
+            .filter(|row| self.persistable(&row.locator))
             .map(|candidate| WorkingFeed {
                 version: 2,
                 identity_hash: hash.clone(),
-                candidate: candidate.clone(),
+                candidate,
                 owner: owner.clone(),
                 checked_at: *checked_at,
                 proof: WorkingProof::Advancing(proof.clone()),
             })
             .collect();
-        let existing: Vec<_> = self
+        let existing = self
             .restored_working
             .iter()
-            .filter(|feed| {
-                feed.candidate.game_id == candidate.game_id && feed.identity_hash == hash
-            })
-            .collect();
-        if let Err(message) = self.store.remove_feed_check(&candidate.game_id, &hash) {
+            .filter(|feed| feed.candidate.game_id == game_id && feed.identity_hash == hash);
+        if let Err(message) = self.store.remove_feed_check(game_id, &hash) {
             self.errors
                 .insert("feed-check-cache".into(), redact_error(&message));
         } else {
             self.errors.remove("feed-check-cache");
         }
-        if json!(existing) == json!(feeds) {
+        if existing.eq(&feeds) {
             return Ok(());
         }
-        if let Err(message) = self
-            .store
-            .replace_working_identity(&candidate.game_id, &hash, &feeds)
-        {
+        if let Err(message) = self.store.replace_working_identity(game_id, &hash, &feeds) {
             self.errors
                 .insert("working-feed-cache".into(), redact_error(&message));
             return Ok(());
         }
         self.errors.remove("working-feed-cache");
-        self.restored_working.retain(|feed| {
-            feed.candidate.game_id != candidate.game_id || feed.identity_hash != hash
-        });
+        self.restored_working
+            .retain(|feed| feed.candidate.game_id != game_id || feed.identity_hash != hash);
         self.restored_working.extend(feeds);
-        let _ = at;
         Ok(())
     }
-    fn rank(&self, a: &Candidate, b: &Candidate, at: i64) -> std::cmp::Ordering {
-        let a_key = self.key(a);
-        let b_key = self.key(b);
-        let a_playable = self.feeds.playable(&a_key, at);
-        let b_playable = self.feeds.playable(&b_key, at);
-        b_playable
-            .cmp(&a_playable)
-            .then_with(|| {
-                match (
-                    self.feeds
-                        .decoded
-                        .get(&a_key)
-                        .filter(|(checked, _)| at - *checked < 600_000),
-                    self.feeds
-                        .decoded
-                        .get(&b_key)
-                        .filter(|(checked, _)| at - *checked < 600_000),
-                ) {
-                    (Some((_, a)), Some((_, b))) => a.cmp(b),
-                    _ => std::cmp::Ordering::Equal,
+    fn ranking_inputs<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Candidate>,
+        at: i64,
+        current_only: bool,
+    ) -> Vec<Ranked<'a>> {
+        rows.into_iter()
+            .filter_map(|candidate| {
+                let key = self.key(candidate);
+                if current_only && !self.current_route(candidate, &key, at) {
+                    return None;
                 }
+                let playable = self.feeds.playable(&key, at);
+                let startup = self
+                    .feeds
+                    .decoded
+                    .get(&key)
+                    .filter(|(checked, _)| at - *checked < DECODE_RANK_MS)
+                    .map(|(_, ms)| *ms);
+                Some(Ranked {
+                    candidate,
+                    key,
+                    playable,
+                    startup,
+                })
             })
-            .then(a.id.cmp(&b.id))
+            .collect()
     }
-    fn availability(&self, candidate: &Candidate, key: &str, at: i64) -> Value {
-        let availability = self.feeds.availability(candidate, key, at);
+
+    fn ranked<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Candidate>,
+        at: i64,
+        current_only: bool,
+    ) -> Vec<Ranked<'a>> {
+        let mut ranked = self.ranking_inputs(rows, at, current_only);
+        Self::sort_ranked(&mut ranked);
+        ranked
+    }
+
+    fn sort_ranked(ranked: &mut [Ranked<'_>]) {
+        ranked.sort_unstable_by_key(|row| (!row.playable, &row.candidate.id));
+        // Untimed routes keep their slots. Comparing by ID only for mixed pairs can form a cycle.
+        for group in ranked.chunk_by_mut(|a, b| a.playable == b.playable) {
+            if group.iter().filter_map(|row| row.startup).is_sorted() {
+                continue;
+            }
+            let mut timed: Vec<_> = group
+                .iter()
+                .filter(|row| row.startup.is_some())
+                .cloned()
+                .collect();
+            timed.sort_by_key(|row| row.startup);
+            for (slot, row) in group
+                .iter_mut()
+                .filter(|row| row.startup.is_some())
+                .zip(timed)
+            {
+                *slot = row;
+            }
+        }
+    }
+    fn viewed(&self, game_id: &str, at: i64) -> bool {
+        self.sessions
+            .sessions
+            .values()
+            .any(|owned| owned.value.game_id == game_id)
+            || self
+                .feeds
+                .check_targets
+                .iter()
+                .any(|(id, requested)| id == game_id && at - *requested <= 90_000)
+    }
+    fn pregame_holds(&self, at: i64) -> BTreeMap<&str, feeds::Pregame> {
+        let pending: BTreeSet<_> = self
+            .feeds
+            .deferred
+            .values()
+            .filter(|entry| feeds::incomplete(entry.reason))
+            .map(|entry| entry.candidate.game_id.as_str())
+            .collect();
+        if pending.is_empty() {
+            return BTreeMap::new();
+        }
+        self.games
+            .iter()
+            .filter(|game| pending.contains(game.id.as_str()))
+            .filter(|game| !self.viewed(&game.id, at))
+            .filter_map(|game| {
+                let window = feeds::pregame_until(game, at)?;
+                Some((
+                    game.id.as_str(),
+                    feeds::Pregame::new(window, at, self.game_uncovered(game, at)),
+                ))
+            })
+            .collect()
+    }
+    fn held(&self, key: &str, holds: &BTreeMap<&str, feeds::Pregame>) -> Option<i64> {
+        let row = self.feeds.deferred.get(key)?;
+        holds.get(row.candidate.game_id.as_str())?.hold(row)
+    }
+    fn availability(
+        &self,
+        candidate: &Candidate,
+        key: &str,
+        at: i64,
+        holds: &BTreeMap<&str, feeds::Pregame>,
+    ) -> Value {
+        let mut availability = self.feeds.availability(candidate, key, at);
+        let progress = &availability["progress"];
+        if progress["kind"] == "deferred"
+            && progress["reason"] != "capacity"
+            && let Some(retry_at) = self.held(key, holds)
+        {
+            let since = progress["since"].as_i64().unwrap_or(at);
+            availability["progress"]["kind"] = json!("scheduled");
+            availability["progress"]["retryAt"] = json!(retry_at);
+            availability["progress"]["retryAfterMs"] = json!(retry_at - since);
+        }
         if availability["kind"] == "unknown"
+            && self.feeds.terminal.contains_key(key)
             && self.retained_playable(candidate, at)
             && self
                 .games
                 .iter()
                 .find(|game| game.id == candidate.game_id)
                 .is_some_and(|game| self.feed_game(game, at))
-        {
-            if let Some(Terminal {
+            && let Some(Terminal {
                 outcome: TerminalOutcome::Playable { checked_at, .. },
                 ..
             }) = self.feeds.terminal.get(key)
-            {
-                return json!({"kind":"checking","progress":{"kind":"queued","since":checked_at+feeds::WORKING_FRESH_MS}});
-            }
+        {
+            let due = checked_at + verification_policy().working_recheck_ms;
+            return json!({"kind":"checking","progress":{"kind":"deferred","reason":"capacity","since":due,"retryAt":due}});
         }
         availability
     }
     fn choices(&self, game_id: &str, at: i64) -> Vec<Choice> {
-        let mut candidates = self.candidates.get(game_id).cloned().unwrap_or_default();
-        candidates.sort_by(|a, b| self.rank(a, b, at));
-        candidates.iter().map(|candidate| {
-            let key = self.key(candidate);
+        let candidates = self.candidates.get(game_id).map_or(&[][..], Vec::as_slice);
+        let holds = self.pregame_holds(at);
+        self.ranked(candidates, at, false).into_iter().map(|Ranked { candidate, key, playable, .. }| {
             let terminal = self.feeds.terminal.get(&key);
             let game = self.games.iter().find(|game| game.id == candidate.game_id);
             let owner = terminal.map(|terminal| terminal.owner.clone())
@@ -2236,7 +2791,7 @@ impl Pipeline {
                     && !owned.value.is_closed()
                     && at - owned.last_seen <= sessions::SESSION_LEASE_MS
             });
-            let current = self.current_candidate(candidate, at)
+            let current = self.current_route(candidate, &key, at)
                 || (selected && game.is_some_and(|game| {
                     game.grace_ends_at.is_none_or(|deadline| at < deadline)
                         && terminal.is_none_or(|terminal| domain::feed_owner_matches(&terminal.owner,&candidate.game_id,game))
@@ -2244,11 +2799,11 @@ impl Pipeline {
                     && locator_game(&candidate.locator).is_none_or(|id| id == candidate.game_id));
             Choice {
                 id: candidate.id.clone(), owner,
-                playable: current && self.retained_playable(candidate,at) && self.feeds.playable(&key,at),
+                playable: current && playable && self.retained_playable(candidate,at),
                 current,
                 visible: game.is_some_and(|game| self.feed_game(game,at)) || self.retained_candidate(candidate,at),
                 recovery_ready: matches!(terminal,Some(Terminal{outcome:TerminalOutcome::Unavailable{reason:MediaFailureReason::Playback,retry_at,..},..}) if *retry_at<=at),
-                summary: summary(candidate,self.availability(candidate,&key,at)),
+                summary: summary(candidate,self.availability(candidate,&key,at,&holds)),
             }
         }).collect()
     }
@@ -2275,12 +2830,43 @@ impl Pipeline {
                 self.refresh(Some(request), true, at, batch)?;
                 return Ok(());
             }
-            Command::Sources | Command::RoomSources => {
-                let room = matches!(command, Command::RoomSources);
+            Command::SourceGames { source_id } => self.source_games(&source_id, at),
+            Command::WaitForFeed { after } => {
+                if self.feed_waits.len() >= 4 {
+                    error(429, "Too many pending feed requests.")
+                } else {
+                    let deadline = at + 25_000;
+                    self.feed_waits.push(FeedWait {
+                        request,
+                        after,
+                        deadline,
+                    });
+                    self.cached_wake =
+                        Some(self.cached_wake.map_or(deadline, |wake| wake.min(deadline)));
+                    return Ok(());
+                }
+            }
+            Command::Sources | Command::RoomSources | Command::Snapshot { .. } => {
+                let room = matches!(
+                    command,
+                    Command::RoomSources | Command::Snapshot { room: true, .. }
+                );
                 let snapshot = self.inventory(at, room)?;
+                // A revision can outlive its data. Only the same fresh projection permits reuse.
+                let (view_id, unchanged) = if let Command::Snapshot { previous, .. } = command {
+                    let id = self.inventory_generation * 2 + u64::from(room);
+                    (Some(id), previous == Some(id))
+                } else {
+                    (None, false)
+                };
                 batch.replies.push(CompletedRequest {
                     request_id: request,
-                    value: CompletedReply::Sources { snapshot, room },
+                    view_id,
+                    value: if unchanged {
+                        CompletedReply::Owned(json!({"kind":"ok"}))
+                    } else {
+                        CompletedReply::Sources { snapshot, room }
+                    },
                 });
                 return Ok(());
             }
@@ -2377,22 +2963,23 @@ impl Pipeline {
                             .map(|(token, _)| *token)
                             .collect();
                         for token in cancelled {
-                            if let Some(job) = self.feeds.active.remove(&token) {
-                                self.feeds.forced.insert(job.key);
+                            if let Some(job) = self.feeds.active.get_mut(&token) {
+                                job.priority = Priority::Forced;
+                                self.feeds.forced.remove(&job.key);
+                                self.feeds.terminal.remove(&job.key);
                             }
-                            batch.cancel.push(token);
-                            self.revision += 1;
+                            self.cancel_probe(token, true, at, batch);
                         }
-                        for observation in self.store.observations()? {
+                        for observation in self.store.observations()?.iter() {
                             if matching::detail_candidate_game_ids(&self.match_observation(
-                                &observation,
+                                observation,
                                 at,
                                 true,
                             ))
                             .iter()
                             .any(|id| eligible.contains(id))
                             {
-                                self.sources.forced_details.insert(observation.id);
+                                self.sources.forced_details.insert(observation.id.clone());
                             }
                         }
                         self.sources.detail_admissions = 0;
@@ -2428,25 +3015,25 @@ impl Pipeline {
                     candidate_id,
                     generation,
                 } = &command
-                {
-                    if let Some((_, job)) = self.feeds.active.iter().find(|(_, job)| {
+                    && let Some((token, job)) = self.feeds.active.iter().find(|(_, job)| {
                         job.target
                             .as_ref()
                             .is_some_and(|target| target.session_id == *session_id)
-                    }) {
-                        let target = job.target.as_ref().expect("target exists");
-                        let reply = if target.candidate_id == *candidate_id
-                            && target.generation == *generation
-                            && at < job.deadline
-                            && self.current_probe(job, at)
-                        {
-                            json!({"kind":"verification-authorized","candidate":job.candidate,"target":target,"deadline":job.deadline})
-                        } else {
-                            error(410, "Verification grant expired.")
-                        };
-                        Self::reply(batch, request, reply);
-                        return Ok(());
-                    }
+                    })
+                {
+                    let target = job.target.as_ref().expect("target exists");
+                    let reply = if target.candidate_id == *candidate_id
+                        && !self.probe_cancelling(token)
+                        && target.generation == *generation
+                        && at < job.deadline
+                        && self.current_probe(job, at)
+                    {
+                        json!({"kind":"verification-authorized","candidate":job.candidate,"target":target,"deadline":job.deadline})
+                    } else {
+                        error(410, "Verification grant expired.")
+                    };
+                    Self::reply(batch, request, reply);
+                    return Ok(());
                 }
                 let session_id = match &command {
                     Command::Authorize { session_id, .. }
@@ -2519,45 +3106,41 @@ impl Pipeline {
                             self.revision += 1;
                         }
                     }
-                    if let Some((id, evidence)) = action.evidence {
-                        if let Some(candidate) = self
+                    if let Some((id, evidence)) = action.evidence
+                        && let Some(candidate) = self
                             .candidates
                             .get(&game_id)
                             .and_then(|rows| rows.iter().find(|candidate| candidate.id == id))
                             .cloned()
-                        {
-                            let key = self.key(&candidate);
-                            batch.cancel.extend(self.feeds.invalidate(&key));
-                            let proof: AdvancingVideo = serde_json::from_value(evidence)
-                                .map_err(|error| error.to_string())?;
-                            if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
-                                self.feeds.terminal.insert(
-                                    key.clone(),
-                                    Terminal {
-                                        owner: self.owner(game),
-                                        outcome: TerminalOutcome::Playable {
-                                            checked_at: at,
-                                            proof: proof.clone(),
-                                            timings: None,
-                                        },
+                    {
+                        let key = self.key(&candidate);
+                        batch.cancel.extend(self.feeds.invalidate(&key));
+                        let proof: AdvancingVideo =
+                            serde_json::from_value(evidence).map_err(|error| error.to_string())?;
+                        if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
+                            self.feeds.terminal.insert(
+                                key.clone(),
+                                Terminal {
+                                    owner: self.owner(game),
+                                    outcome: TerminalOutcome::Playable {
+                                        checked_at: at,
+                                        proof: proof.clone(),
+                                        timings: None,
                                     },
-                                );
-                                self.feeds.decoded.insert(key, (at, proof.startup_ms));
-                                self.persist_working(&candidate, at)?;
-                                self.revision += 1;
-                            }
+                                },
+                            );
+                            self.persist_working(&candidate.game_id, &key)?;
+                            self.feeds.decoded.insert(key, (at, proof.startup_ms));
+                            self.revision += 1;
                         }
                     }
-                    if action.reply["kind"] == "authorized" {
-                        if let Command::Authorize { candidate_id, .. } = &command {
-                            if let Some(candidate) =
-                                self.candidates.get(&game_id).and_then(|rows| {
-                                    rows.iter().find(|candidate| candidate.id == *candidate_id)
-                                })
-                            {
-                                action.reply["candidate"] = json!(candidate);
-                            }
-                        }
+                    if action.reply["kind"] == "authorized"
+                        && let Command::Authorize { candidate_id, .. } = &command
+                        && let Some(candidate) = self.candidates.get(&game_id).and_then(|rows| {
+                            rows.iter().find(|candidate| candidate.id == *candidate_id)
+                        })
+                    {
+                        action.reply["candidate"] = json!(candidate);
                     }
                 }
                 action.reply
@@ -2576,6 +3159,7 @@ impl Pipeline {
         at: i64,
         batch: &mut Batch,
     ) -> Result<(), String> {
+        use protocol::{EndReason, PlaybackDisposition, playback_error};
         let Command::Open {
             game_id,
             manual,
@@ -2599,9 +3183,10 @@ impl Pipeline {
             Self::reply(
                 batch,
                 request,
-                error(
+                playback_error(
                     409,
                     "This game is finished or its schedule needs a refresh.",
+                    PlaybackDisposition::Reject,
                 ),
             );
             return Ok(());
@@ -2617,9 +3202,16 @@ impl Pipeline {
             Self::reply(
                 batch,
                 request,
-                error(
+                playback_error(
                     409,
                     "Listed feeds are available for live games and games scheduled today or tomorrow in America/Chicago.",
+                    if game.final_observed_at.is_some() {
+                        PlaybackDisposition::Ended {
+                            reason: EndReason::Final,
+                        }
+                    } else {
+                        PlaybackDisposition::Reject
+                    },
                 ),
             );
             return Ok(());
@@ -2633,9 +3225,16 @@ impl Pipeline {
             Self::reply(
                 batch,
                 request,
-                error(
+                playback_error(
                     409,
                     "This game is finished or its schedule needs a refresh.",
+                    if game.final_observed_at.is_some() {
+                        PlaybackDisposition::Ended {
+                            reason: EndReason::Final,
+                        }
+                    } else {
+                        PlaybackDisposition::Reject
+                    },
                 ),
             );
             return Ok(());
@@ -2647,7 +3246,11 @@ impl Pipeline {
             Self::reply(
                 batch,
                 request,
-                error(404, "No playable server has been verified yet."),
+                playback_error(
+                    404,
+                    "No playable server has been verified yet.",
+                    PlaybackDisposition::Reject,
+                ),
             );
             return Ok(());
         }
@@ -2680,8 +3283,9 @@ impl Pipeline {
         Ok(())
     }
 
-    fn catalog_coverage(&self, kind: &str) -> Vec<League> {
-        self.config
+    fn catalog_schedule(&self, kind: &str, at: i64) -> Result<catalog_plan::Schedule<'_>, String> {
+        let coverage = self
+            .config
             .sources
             .iter()
             .find(|source| source.id == kind)
@@ -2689,7 +3293,15 @@ impl Pipeline {
             .map_or_else(
                 || matching::source_coverage(kind).to_vec(),
                 |source| source.leagues.clone(),
-            )
+            );
+        Ok(catalog_plan::Schedule {
+            preparation: &self.game_preparation,
+            details: self.store.detail_evidence()?,
+            forced: &self.sources.forced_details,
+            coverage,
+            at,
+            uncovered: self.uncovered_feed_games(at),
+        })
     }
 
     fn catalog_next(&self, kind: &str, at: i64) -> Result<i64, String> {
@@ -2698,17 +3310,8 @@ impl Pipeline {
         if catalog.is_null() {
             return Ok(at);
         }
-        let forced = self.sources.forced_details.iter().cloned().collect();
-        let plan = catalog_plan::polling_plan(
-            kind,
-            catalog,
-            &history,
-            &self.games,
-            &self.store.detail_evidence()?,
-            &forced,
-            &self.catalog_coverage(kind),
-            at,
-        )?;
+        let plan =
+            catalog_plan::polling_plan(kind, catalog, &history, &self.catalog_schedule(kind, at)?)?;
         plan["nextSweepAt"]
             .as_i64()
             .ok_or_else(|| "Missing browser polling deadline".into())
@@ -2725,7 +3328,8 @@ impl Pipeline {
         } else {
             "StreamEast"
         };
-        let finished = matching::FinishedGameMatcher::new(&self.games);
+        let finished =
+            matching::FinishedGameMatcher::with_preparation(Arc::clone(&self.game_preparation));
         let mut finished_events = std::collections::HashSet::new();
         if kind == "streameast" {
             for event in std::iter::once(&catalog)
@@ -2733,16 +3337,13 @@ impl Pipeline {
                 .flat_map(|catalog| catalog["events"].as_array().into_iter().flatten())
             {
                 let observation = catalog::event_observation(kind, event, at)?;
-                let evidence: matching::SourceEventEvidence =
-                    serde_json::from_value(catalog::event_evidence(kind, event, at))
-                        .map_err(|error| error.to_string())?;
+                let evidence = catalog::event_evidence(kind, event, at);
                 if finished
                     .finished_game_id(&observation, at, evidence.external_game_id.as_deref())
                     .is_some()
+                    && let Some(id) = event["id"].as_str()
                 {
-                    if let Some(id) = event["id"].as_str() {
-                        finished_events.insert(id.into());
-                    }
+                    finished_events.insert(id.into());
                 }
             }
         }
@@ -2759,30 +3360,19 @@ impl Pipeline {
             ));
         }
         let bindings = self.store.source_event_bindings()?;
-        let details = self.store.detail_evidence()?;
-        let forced = self.sources.forced_details.iter().cloned().collect();
-        let mut pinned: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for owned in self.sessions.sessions.values() {
-            pinned
-                .entry(owned.value.game_id.clone())
-                .or_default()
-                .push(owned.value.candidate_id.clone());
-        }
         let mut plan = catalog_plan::catalog_plan(
             kind,
             &sanitized,
             &history,
-            &self.games,
             &bindings,
-            &details,
-            &pinned,
-            &forced,
-            &self.catalog_coverage(kind),
-            at,
+            &self.catalog_schedule(kind, at)?,
         )?;
         let mut observations = Vec::new();
         let mut new_bindings = Vec::new();
-        let mut matcher = SourceEventMatcher::new(&self.games, MatchMode::Current);
+        let mut matcher = SourceEventMatcher::with_preparation(
+            Arc::clone(&self.game_preparation),
+            MatchMode::Current,
+        );
         for event in sanitized["events"].as_array().into_iter().flatten() {
             if plan["skipDetailEventIds"]
                 .as_array()
@@ -2799,8 +3389,7 @@ impl Pipeline {
                 .or_else(|| sanitized["startedAt"].as_i64())
                 .unwrap_or(at);
             let observation = catalog::event_observation(kind, event, observed_at)?;
-            let evidence = serde_json::from_value(catalog::event_evidence(kind, event, at))
-                .map_err(|error| error.to_string())?;
+            let evidence = catalog::event_evidence(kind, event, at);
             let result = matcher
                 .match_event(&observation, &evidence, at, None)
                 .match_result()
@@ -2814,29 +3403,26 @@ impl Pipeline {
             if kind == "sportsurge-v2"
                 && sanitized["categories"][league]["kind"] == "collected"
                 && event["kickoff"].is_null()
-            {
-                if let (Some(game_id), Some(league), Some(teams)) = (
+                && let (Some(game_id), Some(league), Some(teams)) = (
                     result.game_id(),
                     observation.league,
                     observation.teams.as_ref(),
-                ) {
-                    if self
-                        .games
-                        .iter()
-                        .find(|game| game.id == game_id)
-                        .is_some_and(|game| self.schedule_fresh(game, at))
-                    {
-                        new_bindings.push(json!(SourceEventBinding {
-                            source_id: kind.into(),
-                            event_id: event["id"].as_str().unwrap_or_default().into(),
-                            url: observation.url.clone(),
-                            league,
-                            teams: teams.clone(),
-                            game_id: game_id.into(),
-                            observed_at: at
-                        }));
-                    }
-                }
+                )
+                && self
+                    .games
+                    .iter()
+                    .find(|game| game.id == game_id)
+                    .is_some_and(|game| self.schedule_fresh(game, at))
+            {
+                new_bindings.push(json!(SourceEventBinding {
+                    source_id: kind.into(),
+                    event_id: event["id"].as_str().unwrap_or_default().into(),
+                    url: observation.url.clone(),
+                    league,
+                    teams: teams.clone(),
+                    game_id: game_id.into(),
+                    observed_at: at
+                }));
             }
             observations.push(json!({"observation":observation,"result":result}));
         }
@@ -2848,9 +3434,11 @@ impl Pipeline {
                 &new_bindings,
             )?;
             self.persist_browser_polling(kind, &sanitized, at)?;
+            self.sources.invalidate_detail_inputs();
             self.revision += 1;
         }
         self.project_candidates(at)?;
+        self.prune_probe_keys();
         if sanitized["sequence"] != 0 {
             plan["nextSweepAt"] = json!(self.catalog_next(kind, at)?);
         }
@@ -2865,7 +3453,10 @@ impl Pipeline {
         now: i64,
     ) -> Result<(), String> {
         let details = self.store.detail_evidence()?;
-        let mut matcher = SourceEventMatcher::new(&self.games, MatchMode::Current);
+        let mut matcher = SourceEventMatcher::with_preparation(
+            Arc::clone(&self.game_preparation),
+            MatchMode::Current,
+        );
         for event in catalog["events"].as_array().into_iter().flatten() {
             let category = &catalog["categories"][event["league"].as_str().unwrap_or_default()];
             if category["kind"] != "collected" || event["detail"]["kind"] == "pending" {
@@ -2878,15 +3469,12 @@ impl Pipeline {
             let at = event["detail"]["at"]
                 .as_i64()
                 .ok_or("Invalid detail timestamp")?;
-            let prior = details
-                .iter()
-                .find(|detail| detail.observation_id == observation.id);
+            let prior = details.get(&observation.id);
             if prior.is_some_and(|prior| prior.at >= at) {
                 continue;
             }
             self.sources.forced_details.remove(&observation.id);
-            let evidence = serde_json::from_value(catalog::event_evidence(kind, event, now))
-                .map_err(|error| error.to_string())?;
+            let evidence = catalog::event_evidence(kind, event, now);
             let decision = matcher.match_event(&observation, &evidence, now, None);
             let game = decision
                 .match_result()
@@ -2909,7 +3497,11 @@ impl Pipeline {
                         .map_or(0, |prior| prior.unchanged_checks.saturating_add(1).min(3)),
                 };
                 let candidates = if let Some(game) = game.filter(|game| self.feed_game(game, now)) {
-                    catalog::event_candidates(kind, event, &game.id)?
+                    let mut candidates = catalog::event_candidates(kind, event, &game.id)?;
+                    for candidate in &mut candidates {
+                        crate::identity::attach_expected(&mut candidate.locator, game);
+                    }
+                    candidates
                 } else {
                     Vec::new()
                 };
@@ -2935,7 +3527,14 @@ impl Pipeline {
                                 },
                             }),
                         });
-                let deadline = domain::detail_deadline(at, &polling, game, at, !players.is_empty());
+                let deadline = domain::detail_deadline(
+                    at,
+                    &polling,
+                    game,
+                    at,
+                    !players.is_empty(),
+                    game.is_some_and(|game| self.uncovered_feed_games(at).contains(&game.id)),
+                );
                 (
                     DetailOutcome::Resolved {
                         players: Vec::new(),
@@ -2977,7 +3576,64 @@ impl Pipeline {
         Ok(())
     }
 
-    fn inventory(&mut self, at: i64, room: bool) -> Result<std::sync::Arc<Value>, String> {
+    fn inventory_visible(&self, game: &Game, at: i64) -> bool {
+        domain::feed_inventory_eligible(game, at)
+            || self.candidates.get(&game.id).is_some_and(|rows| {
+                rows.iter()
+                    .any(|candidate| self.retained_candidate(candidate, at))
+            })
+    }
+
+    fn source_games(&self, source_id: &str, at: i64) -> Reply {
+        if !self
+            .config
+            .sources
+            .iter()
+            .any(|source| source.id == source_id)
+        {
+            return error(404, "Source not found.");
+        }
+        let mut games = Vec::new();
+        let holds = self.pregame_holds(at);
+        for game in &self.games {
+            let Some(players) = self.candidates.get(&game.id) else {
+                continue;
+            };
+            let mut matching = players
+                .iter()
+                .filter(|player| player.source_ids.iter().any(|id| id == source_id))
+                .peekable();
+            if matching.peek().is_none() || !self.inventory_visible(game, at) {
+                continue;
+            }
+            let fresh = self.feed_game(game, at);
+            let current = matching.filter(|player| fresh || self.retained_candidate(player, at));
+            let feeds: Vec<Value> = self
+                .ranked(current, at, true)
+                .into_iter()
+                .map(|row| {
+                    let mut feed =
+                        json!({"candidateId":row.candidate.id,"label":row.candidate.label});
+                    feed["availability"] = self.availability(row.candidate, &row.key, at, &holds);
+                    feed
+                })
+                .collect();
+            if feeds.is_empty() {
+                continue;
+            }
+            let mut row = json!({"gameId":game.id,"name":game.name});
+            if let Some(event) = &game.event_ref {
+                row["eventRef"] = json!(event);
+            }
+            row["feeds"] = Value::Array(feeds);
+            games.push(row);
+        }
+        let mut reply = json!({"kind":"source-games","snapshot":{"sourceId":source_id}});
+        reply["snapshot"]["games"] = Value::Array(games);
+        reply
+    }
+
+    fn inventory(&mut self, at: i64, room: bool) -> Result<Arc<SourceSnapshot>, String> {
         let fresh: Vec<_> = self
             .games
             .iter()
@@ -2987,44 +3643,27 @@ impl Pipeline {
         let visible: Vec<_> = self
             .games
             .iter()
-            .filter(|game| {
-                domain::feed_inventory_eligible(game, at)
-                    || self.candidates.get(&game.id).is_some_and(|rows| {
-                        rows.iter()
-                            .any(|candidate| self.retained_candidate(candidate, at))
-                    })
-            })
+            .filter(|game| self.inventory_visible(game, at))
             .map(|game| game.id.clone())
             .collect();
         let fresh_set: BTreeSet<_> = fresh.iter().cloned().collect();
         let visible_set: BTreeSet<_> = visible.iter().cloned().collect();
-        let probe_limit = if self.sessions.sessions.is_empty() {
-            self.config.probe_concurrency
-        } else {
-            self.config
-                .probe_concurrency
-                .min(verification_policy().viewing_concurrency)
-        };
+        let probe_limit = self.verification_limit();
         let day = domain::feed_calendar_day(at);
-        if let Some(cache) = &self.inventory_cache {
-            if cache.revision == self.revision
-                && cache.probe_limit == probe_limit
-                && at >= cache.at
-                && at - cache.at < 15_000
-                && at < cache.proof_expires_at
-                && day == cache.day
-                && fresh_set == cache.fresh
-                && visible_set == cache.visible
-                && (!cache.room || room)
-            {
-                return Ok(if room && !cache.room {
-                    std::sync::Arc::new(views::room_sources(&cache.snapshot))
-                } else {
-                    cache.snapshot.clone()
-                });
-            }
+        if let Some(cache) = &self.inventory_cache
+            && cache.revision == self.revision
+            && cache.probe_limit == probe_limit
+            && at >= cache.at
+            && at - cache.at < 15_000
+            && at < cache.recheck_at
+            && day == cache.day
+            && fresh_set == cache.fresh
+            && visible_set == cache.visible
+            && (!cache.snapshot.room_only || room)
+        {
+            return Ok(Arc::clone(&cache.snapshot));
         }
-        let attempts = self.store.source_attempts()?;
+        let attempts = self.store.typed_source_attempts()?;
         let observations = self.store.observations()?;
         let details = self.store.detail_evidence()?;
         let candidates: Vec<_> = self
@@ -3043,24 +3682,70 @@ impl Pipeline {
                 )
             })
             .collect();
-        let mut availability = serde_json::Map::new();
-        let mut identities = serde_json::Map::new();
+        let mut availability = std::collections::HashMap::new();
+        let mut identities = std::collections::HashMap::new();
         let mut eligible = Vec::new();
         let mut rank = Vec::new();
+        let mut recheck_at = self
+            .feeds
+            .decoded
+            .values()
+            .map(|(checked, _)| checked.saturating_add(DECODE_RANK_MS))
+            .chain(
+                self.feeds
+                    .deferred
+                    .values()
+                    .filter(|entry| entry.incomplete_attempts == 0)
+                    .map(|entry| entry.until),
+            )
+            .filter(|time| *time > at)
+            .min()
+            .unwrap_or(i64::MAX);
+        let holds = self.pregame_holds(at);
+        let mut uncovered_game_ids = fresh_set.clone();
         for (_, rows) in &candidates {
-            let mut rows = rows.clone();
-            rows.sort_by(|a, b| self.rank(a, b, at));
-            for candidate in rows {
-                let key = self.key(&candidate);
-                let candidate_key = json!([candidate.game_id, candidate.id]).to_string();
-                availability.insert(
-                    candidate_key.clone(),
-                    self.availability(&candidate, &key, at),
-                );
-                identities.insert(candidate_key.clone(), json!(key));
-                if self.current_candidate(&candidate, at) {
+            for Ranked {
+                candidate,
+                key,
+                playable,
+                ..
+            } in self.ranked(rows, at, false)
+            {
+                let publication = candidate
+                    .source_ids
+                    .iter()
+                    .filter_map(|source| {
+                        self.publication_deadlines
+                            .get(&format!("{source}:{key}"))
+                            .copied()
+                    })
+                    .fold(
+                        candidate.observed_at + sources::ACTIVE_DISCOVERY_MS,
+                        i64::max,
+                    );
+                if publication >= at {
+                    recheck_at = recheck_at.min(publication.saturating_add(1));
+                }
+                if let Some(entry) = self.feeds.terminal.get(&key)
+                    && let Some(until) = self.feeds.playable_until(&key, entry, at)
+                {
+                    recheck_at = recheck_at.min(until);
+                }
+                let candidate_key = views::candidate_key(candidate);
+                let state = self.availability(candidate, &key, at, &holds);
+                if state["progress"]["kind"] == "scheduled"
+                    && let Some(due) = state["progress"]["retryAt"].as_i64()
+                {
+                    recheck_at = recheck_at.min(due);
+                }
+                availability.insert(candidate_key.clone(), state);
+                if self.current_route(candidate, &key, at) {
+                    if playable {
+                        uncovered_game_ids.remove(&candidate.game_id);
+                    }
                     eligible.push(candidate_key.clone());
                 }
+                identities.insert(candidate_key.clone(), key);
                 rank.push(candidate_key);
             }
         }
@@ -3069,7 +3754,7 @@ impl Pipeline {
         let dates = domain::feed_window(at)
             .map(|window| window.days.map(|day| day.replace('-', "")))
             .unwrap_or_default();
-        for source in &self.config.schedules {
+        for source in self.config.schedules.iter().filter(|_| !room) {
             let league = source["league"].clone();
             let name = league.to_string();
             if !leagues.insert(name) {
@@ -3107,81 +3792,84 @@ impl Pipeline {
                 json!({"kind":"incomplete","reason":"pending","checkedAt":null})
             } else if at - checked > 90_000 {
                 json!({"kind":"incomplete","reason":"stale","checkedAt":checked})
-            } else if self.refresh.is_some() {
+            } else if self.refresh.as_ref().is_some_and(|refresh| {
+                self.config
+                    .schedules
+                    .iter()
+                    .filter(|source| source["league"] == league)
+                    .any(|source| {
+                        source["id"]
+                            .as_str()
+                            .is_some_and(|id| !refresh.current_ready.contains(id))
+                    })
+            }) {
                 json!({"kind":"incomplete","reason":"pending","checkedAt":checked})
             } else {
                 json!({"kind":"complete","checkedAt":checked})
             };
             scopes.push(json!({"league":league,"read":read}));
         }
-        let last_discovery = attempts
-            .as_object()
-            .into_iter()
-            .flat_map(|rows| rows.values())
-            .filter_map(|attempt| attempt["at"].as_i64())
-            .max();
-        let input = json!({"at":at,"revision":self.revision,"lastDiscoveryAt":last_discovery,"browserCollectorsAvailable":self.config.browser_collectors_available,"sources":self.config.sources,"games":self.games,"observations":observations,"candidates":candidates,"attempts":attempts,"details":details,"sourceEventBindings":self.store.source_event_bindings()?,"sportsurgeCatalog":self.store.catalog("sportsurge-v2")?,"streameastCatalog":self.store.catalog("streameast")?,"freshGameIds":fresh,"visibleGameIds":visible,"availability":availability,"identities":identities,"eligibleCandidateIds":eligible,"rankIds":rank,"collectionHistory":self.store.collection_history(at)?,"scheduleScopes":scopes,"observationDeadlines":self.observation_deadlines});
-        let mut snapshot = views::source_inventory(&input, room)?;
-        if !room {
-            let limit = if self.sessions.sessions.is_empty() {
-                self.config.probe_concurrency
+        let last_discovery = attempts.values().map(|attempt| attempt.at).max();
+        let input = views::InventoryInput {
+            at,
+            revision: self.revision,
+            last_discovery_at: last_discovery,
+            browser_collectors_available: self.config.browser_collectors_available,
+            sources: self.config.sources.clone(),
+            games: self.games.clone(),
+            observations,
+            candidates,
+            attempts: Arc::unwrap_or_clone(attempts),
+            details,
+            source_event_bindings: self.store.source_event_bindings()?,
+            sportsurge_catalog: self.store.catalog("sportsurge-v2")?,
+            streameast_catalog: self.store.catalog("streameast")?,
+            fresh_game_ids: Some(fresh.into_iter().collect()),
+            visible_game_ids: Some(visible.into_iter().collect()),
+            availability,
+            identities,
+            eligible_candidate_ids: Some(eligible.into_iter().collect()),
+            rank_ids: rank,
+            collection_history: if room {
+                Vec::new()
             } else {
-                self.config
-                    .probe_concurrency
-                    .min(verification_policy().viewing_concurrency)
-            };
-            snapshot["checks"] = self.feeds.checks(limit.max(self.feeds.active.len()));
+                self.store.collection_history(at)?
+            },
+            schedule_scopes: scopes,
+            observation_deadlines: self
+                .observation_deadlines
+                .iter()
+                .map(|(id, at)| (id.clone(), *at))
+                .collect(),
+            eligibility: std::collections::HashMap::new(),
+            uncovered_game_ids,
+        };
+        let mut snapshot =
+            views::source_inventory_typed(input, room, Arc::clone(&self.game_preparation))?;
+        if !room {
+            snapshot["checks"] = self.feeds.checks(probe_limit.max(self.feeds.active.len()));
         }
-        let mut proof_expires_at = i64::MAX;
-        for (_, rows) in &candidates {
-            for candidate in rows {
-                let key = self.key(candidate);
-                let publication = candidate
-                    .source_ids
-                    .iter()
-                    .filter_map(|source| {
-                        self.publication_deadlines
-                            .get(&format!("{source}:{key}"))
-                            .copied()
-                    })
-                    .fold(
-                        candidate.observed_at + sources::ACTIVE_DISCOVERY_MS,
-                        i64::max,
-                    );
-                if publication >= at {
-                    proof_expires_at = proof_expires_at.min(publication.saturating_add(1));
-                }
-                if let Some(Terminal {
-                    outcome: TerminalOutcome::Playable { checked_at, .. },
-                    ..
-                }) = self.feeds.terminal.get(&key)
-                {
-                    if self.retained_playable(candidate, at)
-                        && at - *checked_at < feeds::WORKING_FRESH_MS
-                    {
-                        proof_expires_at =
-                            proof_expires_at.min(*checked_at + feeds::WORKING_FRESH_MS);
-                    }
-                }
-            }
-        }
-        let snapshot = std::sync::Arc::new(snapshot);
+        let snapshot = Arc::new(SourceSnapshot {
+            data: snapshot,
+            room_only: room,
+        });
+        self.inventory_generation += 1;
         self.inventory_cache = Some(InventoryCache {
             at,
             day,
             revision: self.revision,
             probe_limit,
-            proof_expires_at,
+            recheck_at,
             visible: visible_set,
             fresh: fresh_set,
-            room,
-            snapshot: snapshot.clone(),
+            snapshot: Arc::clone(&snapshot),
         });
         Ok(snapshot)
     }
 
     fn board(&self, at: i64) -> Result<Value, String> {
         let mut leagues = serde_json::Map::new();
+        let mut partition_times = BTreeMap::new();
         for league in [
             League::Nfl,
             League::Ncaaf,
@@ -3221,6 +3909,7 @@ impl Pipeline {
             let mut week = None;
             for (index, key) in keys.iter().enumerate() {
                 let partition = self.store.partition(key)?;
+                partition_times.insert((*key).to_owned(), partition.as_ref().map(|row| row.at));
                 let time = partition.as_ref().map_or(0, |partition| partition.at);
                 times.push(time);
                 if index == 0 {
@@ -3269,11 +3958,12 @@ impl Pipeline {
             if game.lifecycle != GameLifecycle::Final
                 && !game.partitions.as_ref().is_some_and(|keys| {
                     keys.iter().any(|key| {
-                        self.store
-                            .partition(key)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|partition| at - partition.at < 86_400_000)
+                        partition_times
+                            .entry(key.clone())
+                            .or_insert_with(|| {
+                                self.store.partition(key).ok().flatten().map(|row| row.at)
+                            })
+                            .is_some_and(|saved_at| at - saved_at < 86_400_000)
                     })
                 })
                 && !self
@@ -3294,8 +3984,8 @@ impl Pipeline {
             object.remove("sourceUrl");
             if self.candidates.get(&game.id).is_some_and(|rows| {
                 rows.iter().any(|candidate| {
-                    self.current_candidate(candidate, at)
-                        && self.feeds.playable(&self.key(candidate), at)
+                    let key = self.key(candidate);
+                    self.feeds.playable(&key, at) && self.current_route(candidate, &key, at)
                 })
             }) {
                 object.insert(
@@ -3313,7 +4003,7 @@ impl Pipeline {
     fn sweep(&mut self, at: i64, batch: &mut Batch) -> Result<(), String> {
         let day = domain::feed_calendar_day(at);
         if day != self.last_restore_day {
-            self.restore(at)?;
+            self.restore(at, &self.reassignment_context(at)?)?;
             self.last_restore_day = day;
         }
         let deadlines: BTreeMap<_, _> = self
@@ -3332,6 +4022,7 @@ impl Pipeline {
             .collect();
         if !expired.is_empty() {
             self.store.remove_final_evidence(&expired, at)?;
+            self.sources.invalidate_detail_inputs();
             for id in expired {
                 self.cleaned_finals.insert(id.clone());
                 self.candidates.remove(&id);
@@ -3346,17 +4037,26 @@ impl Pipeline {
             .map(|(token, _)| *token)
             .collect();
         for token in stale {
-            if let Some(job) = self.feeds.active.remove(&token) {
-                self.feeds.invalidate(&job.key);
+            if !self.probe_cancelling(&token) {
+                self.cancel_probe(token, false, at, batch);
             }
-            batch.cancel.push(token);
         }
         if at - self.last_sweep >= 3_600_000 {
             self.store.sweep(at)?;
+            self.sources.invalidate_detail_inputs();
             self.last_sweep = at;
         }
         Ok(())
     }
+    fn publish_discovery(&mut self, at: i64) -> Result<(), String> {
+        if self.sources.projection_dirty {
+            self.project_candidates(at)?;
+            self.prune_probe_keys();
+            self.metadata_scanned_revision = None;
+        }
+        Ok(())
+    }
+
     fn begin_stop(&mut self, batch: &mut Batch) -> Result<(), String> {
         if self.stopped {
             return self.finish_stop(batch);
@@ -3368,7 +4068,19 @@ impl Pipeline {
         self.epoch += 1;
         self.feeds.queue.clear();
         self.feeds.deferred.clear();
-        batch.cancel.extend(self.jobs.keys().copied());
+        let ready: Vec<_> = self
+            .jobs
+            .iter()
+            .filter_map(|(token, job)| matches!(job, Job::ReadyProbe).then_some(*token))
+            .collect();
+        for token in ready {
+            self.cancel_probe(token, false, 0, batch);
+        }
+        batch
+            .cancel
+            .extend(self.jobs.iter().filter_map(|(token, job)| {
+                (!matches!(job, Job::ReleaseProbe { .. })).then_some(*token)
+            }));
         for (request, _) in std::mem::take(&mut self.pending_commands) {
             Self::reply(batch, request, error(503, "Pipeline is stopped."));
         }
@@ -3410,14 +4122,44 @@ impl Pipeline {
         Ok(())
     }
     fn next_wake(&self, at: i64) -> Option<i64> {
+        let release_deadline = self
+            .jobs
+            .values()
+            .filter_map(|job| match job {
+                Job::ReleaseProbe { retry_at, .. } => *retry_at,
+                _ => None,
+            })
+            .min();
         if self.stopping || self.stopped {
-            return None;
+            return release_deadline;
         }
         let mut deadlines = Vec::new();
+        deadlines.extend(release_deadline);
+        deadlines.extend(self.feed_waits.iter().map(|wait| wait.deadline));
+        if let Some(ListingPublication::By(at)) = self.sources.publication {
+            deadlines.push(at);
+        }
+        if let Some(refresh) = self
+            .refresh
+            .as_ref()
+            .filter(|refresh| refresh.deadline > at)
+        {
+            deadlines.push(refresh.deadline);
+        }
         if self.started {
             deadlines.push(self.last_tick + 15_000);
         }
-        deadlines.extend(self.feeds.next_deadline(at));
+        deadlines.extend(self.feeds.next_deadline(at, &self.pregame_holds(at)));
+        deadlines.extend(
+            self.games
+                .iter()
+                .filter(|game| game.lifecycle == GameLifecycle::Scheduled)
+                .filter_map(|game| feeds::pregame_until(game, at))
+                .min(),
+        );
+        deadlines.extend(self.feeds.active.iter().filter_map(|(token, job)| {
+            matches!(self.jobs.get(token), Some(Job::ReadyProbe)).then_some(job.deadline)
+        }));
         deadlines.extend(
             self.games
                 .iter()
@@ -3439,6 +4181,7 @@ impl Pipeline {
         deadlines
             .into_iter()
             .filter(|deadline| *deadline > at)
+            .chain(self.started.then_some((self.last_tick + 15_000).max(at)))
             .min()
     }
 }
@@ -3454,7 +4197,7 @@ fn urgency(game: &Game, at: i64) -> u8 {
     } else if game.lifecycle == GameLifecycle::Scheduled
         && game
             .kickoff()
-            .is_some_and(|kickoff| kickoff >= at && kickoff <= at + 3_600_000)
+            .is_some_and(|kickoff| feeds::scheduled_priority(kickoff).contains(&at))
     {
         1
     } else {
@@ -3462,7 +4205,12 @@ fn urgency(game: &Game, at: i64) -> u8 {
     }
 }
 fn summary(candidate: &Candidate, availability: Value) -> Value {
-    json!({"id":candidate.id,"gameId":candidate.game_id,"label":candidate.label,"sourceIds":candidate.source_ids,"observedAt":candidate.observed_at,"availability":availability})
+    let mut row = json!({
+        "id":candidate.id, "gameId":candidate.game_id, "label":candidate.label,
+        "sourceIds":candidate.source_ids, "observedAt":candidate.observed_at
+    });
+    row["availability"] = availability;
+    row
 }
 fn merge_candidate(rows: &mut Vec<Candidate>, candidate: Candidate) {
     if let Some(current) = rows
@@ -3489,7 +4237,13 @@ fn same_teams(a: Option<&[String; 2]>, b: Option<&[String; 2]>) -> bool {
     b.sort();
     a == b
 }
+#[cfg(test)]
+thread_local! {
+    static DETAIL_MATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn detail_matches(detail: &DetailEvidence, observation: &Observation) -> bool {
+    #[cfg(test)]
+    DETAIL_MATCHES.set(DETAIL_MATCHES.get() + 1);
     detail.identity.as_deref().map_or_else(
         || detail.generation == sources::detail_generation(observation),
         |identity| domain::detail_identity_matches(Some(identity), observation),
@@ -3529,6 +4283,17 @@ fn encode_component(value: &str) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn owner_inventory_preserves_room_output_without_reparsing_internal_state() {
+        let mut pipeline = Pipeline::open(":memory:", r#"{"now":1000}"#).unwrap();
+        views::inventory_decodes(true);
+        let snapshot = pipeline.inventory(1000, true).unwrap();
+        assert_eq!(
+            snapshot.data,
+            json!({"revision":1,"collecting":false,"games":[]})
+        );
+        assert_eq!(views::inventory_decodes(false), 0);
+    }
+    #[test]
     fn failed_check_cache_writes_keep_health_visible_and_recover() {
         let path = std::env::temp_dir().join(format!(
             "sports-hub-check-fault-{}.sqlite",
@@ -3544,6 +4309,7 @@ mod tests {
                     at: 100_000,
                     week: None,
                 },
+                100_000,
             )
             .unwrap();
         pipeline.rebuild(100_000).unwrap();
@@ -3848,6 +4614,7 @@ mod tests {
                     at: 100_000,
                     week: None,
                 },
+                100_000,
             )
             .unwrap();
         pipeline.rebuild(100_000).unwrap();
@@ -3925,6 +4692,220 @@ mod tests {
     }
     fn pipeline() -> Pipeline {
         Pipeline::open(":memory:",&json!({"sources":[],"fixtureOperations":["closeSchedule"],"now":100000,"schedules":[{"id":"nfl","league":"nfl","path":"nfl","group":null}]}).to_string()).unwrap()
+    }
+    #[test]
+    fn board_reads_each_partition_once_and_observes_subsequent_updates() {
+        let mut pipeline = pipeline();
+        let games: Vec<_> = (0..100)
+            .map(|index| {
+                let mut game = live_game();
+                game.id = format!("game-{index}");
+                game.partitions = Some(vec!["nfl".into()]);
+                game
+            })
+            .collect();
+        pipeline
+            .store
+            .save_partition(
+                "nfl",
+                &Partition {
+                    games: games.clone(),
+                    at: 100_000,
+                    week: Some(7.0),
+                },
+                100_000,
+            )
+            .unwrap();
+        pipeline.games = games.clone();
+        pipeline.store.partition_reads.set(0);
+        let board = pipeline.board(100_001).unwrap();
+        assert_eq!(board["games"].as_array().unwrap().len(), 100);
+        assert_eq!(board["leagues"]["nfl"]["week"], json!(7.0));
+        assert_eq!(board["leagues"]["nfl"]["errors"], json!([]));
+        assert!(
+            pipeline.store.partition_reads.get() <= 20,
+            "Board must not decode the same partition per game: {} reads",
+            pipeline.store.partition_reads.get()
+        );
+        pipeline
+            .store
+            .save_partition(
+                "nfl",
+                &Partition {
+                    games,
+                    at: 1,
+                    week: Some(8.0),
+                },
+                100_002,
+            )
+            .unwrap();
+        let updated = pipeline.board(86_400_002).unwrap();
+        assert_eq!(updated["games"], json!([]));
+        assert_eq!(updated["leagues"]["nfl"]["week"], json!(8.0));
+        assert_eq!(
+            updated["leagues"]["nfl"]["errors"],
+            json!(["NFL schedule is unavailable or stale."])
+        );
+    }
+    #[test]
+    fn a_command_cannot_erase_an_overdue_periodic_wake() {
+        let mut pipeline =
+            Pipeline::open(":memory:", r#"{"sources":[],"schedules":[],"now":100000}"#).unwrap();
+        pipeline.step(Input::Start, 100_000).unwrap();
+        let reply = pipeline
+            .step(
+                Input::Command {
+                    request_id: 1,
+                    value: Command::Board,
+                },
+                115_001,
+            )
+            .unwrap();
+        assert_eq!(reply.wake.map(|wake| wake.at), Some(115_001));
+        let serviced = pipeline.step(Input::Wake, 115_001).unwrap();
+        assert_eq!(pipeline.last_tick, 115_001);
+        assert_eq!(serviced.wake.map(|wake| wake.at), Some(130_001));
+    }
+    #[test]
+    fn cleanup_skips_the_participant_index_when_no_final_can_match() {
+        let at = 1_791_741_600_000;
+        let mut game = live_game();
+        game.date = Some(iso(at));
+        game.lifecycle = GameLifecycle::Final;
+        let mut row: Observation = serde_json::from_value(json!({
+            "sourceId":"nflstreams", "id":"game-row", "url":"https://nflstreams.org/teams/seattle-seahawks-live/",
+            "title":"Away at Home", "league":"nfl", "teams":["Away", "Home"],
+            "kickoff":at + 86_400_000_i64, "rawTime":"", "observedAt":at, "parserVersion":3
+        })).unwrap();
+        matching::index_preparations(true);
+        let finished = matching::FinishedGameMatcher::new(&[game]);
+        assert_eq!(finished.finished_game_id(&row, at, None), None);
+        assert_eq!(matching::index_preparations(false), 0);
+        row.kickoff = Some(at + 3 * 60 * 60_000);
+        assert_eq!(
+            finished.finished_game_id(&row, at, None).as_deref(),
+            Some("game")
+        );
+        row.kickoff = Some(at);
+        assert_eq!(finished.finished_game_id(&row, at, Some("another")), None);
+        assert_eq!(matching::index_preparations(false), 1);
+    }
+
+    #[test]
+    fn matching_reuses_the_schedule_but_rechecks_corrections_evidence_and_age() {
+        let at = 1_791_741_600_000;
+        let mut game = live_game();
+        game.date = Some(iso(at));
+        game.event_ref = Some(crate::types::ProviderEventRef::Espn {
+            league: League::Nfl,
+            id: "401873022".into(),
+        });
+        let mut row: Observation = serde_json::from_value(json!({
+            "sourceId":"nflstreams", "id":"game-row", "url":"https://nflstreams.org/teams/seattle-seahawks-live/",
+            "title":"Away at Home", "league":"nfl", "teams":["Away", "Home"],
+            "eventRef":game.event_ref, "kickoff":at, "rawTime":"", "observedAt":at, "parserVersion":3
+        })).unwrap();
+        let schedule = Arc::new(matching::GamePreparation::new(&[game]));
+        let check = |row: &Observation, evidence: &matching::SourceEventEvidence, now| {
+            let mut matcher =
+                SourceEventMatcher::with_preparation(Arc::clone(&schedule), MatchMode::Current);
+            matcher
+                .match_event(row, evidence, now, None)
+                .match_result()
+                .game_id()
+                .map(str::to_owned)
+        };
+        let mut evidence = matching::listing_event_evidence(&row.source_id);
+        matching::index_preparations(true);
+        matching::EVENT_MATCHES.set(0);
+        assert_eq!(check(&row, &evidence, at).as_deref(), Some("game"));
+        evidence.external_game_id = Some("different".into());
+        assert!(check(&row, &evidence, at + 1).is_none());
+        evidence.external_game_id = None;
+        assert_eq!(check(&row, &evidence, at + 2).as_deref(), Some("game"));
+        row.observed_at = at + 100;
+        assert_eq!(
+            check(&row, &evidence, at + 1_800_001).as_deref(),
+            Some("game")
+        );
+        assert_eq!(
+            matching::EVENT_MATCHES.get(),
+            1,
+            "a fresh timestamp alone keeps the same matchup"
+        );
+        assert!(check(&row, &evidence, at + 1_800_101).is_none());
+        row.kickoff = Some(at + 86_400_000);
+        assert!(check(&row, &evidence, at + 3).is_none());
+        assert_eq!(
+            (
+                matching::EVENT_MATCHES.get(),
+                matching::index_preparations(false)
+            ),
+            (3, 0)
+        );
+    }
+
+    #[test]
+    fn catalog_checkpoints_reuse_unchanged_schedule_preparation() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/rust-pipeline-store.json"
+        ))
+        .unwrap();
+        for (kind, operation) in [
+            ("sportsurge-v2", "saveSportsurgeCatalog"),
+            ("streameast", "saveStreameastCatalog"),
+        ] {
+            let mut pipeline = pipeline();
+            let mut stored = fixture["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|step| step["operation"] == operation)
+                .unwrap()["args"][0]
+                .clone();
+            stored["catalog"]["sequence"] = json!(0);
+            let at = stored["receivedAt"].as_i64().unwrap();
+            let mut game = live_game();
+            game.date = Some(iso(at));
+            pipeline
+                .store
+                .save_partition(
+                    "nfl",
+                    &Partition {
+                        games: vec![game],
+                        at,
+                        week: None,
+                    },
+                    at,
+                )
+                .unwrap();
+            pipeline.rebuild(at).unwrap();
+            assert_eq!(
+                pipeline
+                    .accept_catalog(kind, stored["catalog"].clone(), at)
+                    .unwrap()["kind"],
+                "catalog-ack"
+            );
+            matching::alias_preparations(true);
+            matching::index_preparations(true);
+            for elapsed in 1..=3 {
+                let ack = pipeline
+                    .accept_catalog(kind, stored["catalog"].clone(), at + elapsed)
+                    .unwrap();
+                assert_eq!(ack["kind"], "catalog-ack", "{ack}");
+                assert!(pipeline.catalog_next(kind, at + elapsed).unwrap() > at + elapsed);
+            }
+            assert_eq!(
+                matching::alias_preparations(false),
+                0,
+                "{kind} checkpoints must share schedule preparation while recomputing current-clock decisions"
+            );
+            assert_eq!(
+                matching::index_preparations(false),
+                0,
+                "{kind} replayed checkpoints must reuse immutable matching indexes"
+            );
+        }
     }
     fn schedule_token(batch: &Batch) -> Token {
         batch
@@ -4018,7 +4999,7 @@ mod tests {
         assert!(done.launch.is_empty());
     }
     #[test]
-    fn schedule_progress_is_saved_at_acceptance_time_before_refresh_settles() {
+    fn schedule_progress_preserves_current_read_time_before_refresh_settles() {
         let mut pipeline = pipeline();
         let launched = pipeline
             .step(
@@ -4039,9 +5020,68 @@ mod tests {
             )
             .unwrap();
         assert!(progress.replies.is_empty());
+        assert_eq!(pipeline.store.partition("nfl").unwrap().unwrap().at, 1);
+    }
+    #[test]
+    fn unchanged_schedule_progress_does_not_rematch_for_media_authorization() {
+        let mut pipeline = pipeline();
+        let launched = pipeline
+            .step(
+                Input::Refresh {
+                    request_id: 1,
+                    force: true,
+                },
+                100_000,
+            )
+            .unwrap();
+        let token = schedule_token(&launched);
+        let publication = json!({"games":[live_game()],"at":100000,"league":"nfl"});
+        pipeline
+            .step(
+                Input::Progress {
+                    token,
+                    value: publication.clone(),
+                },
+                100_000,
+            )
+            .unwrap();
+        pipeline
+            .step(
+                Input::Command {
+                    request_id: 2,
+                    value: Command::Board,
+                },
+                100_001,
+            )
+            .unwrap();
+        pipeline
+            .step(
+                Input::Progress {
+                    token,
+                    value: publication,
+                },
+                100_010,
+            )
+            .unwrap();
+        matching::alias_preparations(true);
+        let reply = pipeline
+            .step(
+                Input::Command {
+                    request_id: 3,
+                    value: Command::Authorize {
+                        session_id: "absent".into(),
+                        candidate_id: "absent".into(),
+                        generation: 0,
+                    },
+                },
+                100_011,
+            )
+            .unwrap();
+        assert_eq!(json!(reply)["replies"][0]["value"]["status"], 410);
         assert_eq!(
-            pipeline.store.partition("nfl").unwrap().unwrap().at,
-            150_000
+            matching::alias_preparations(false),
+            0,
+            "Media authorization must not rebuild unchanged schedule matching after delayed publication"
         );
     }
     #[test]

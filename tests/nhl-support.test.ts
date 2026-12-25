@@ -4,14 +4,15 @@ import { SCHEDULES, createFixtureSchedule } from '../lib/football/adapters/sched
 import {enqueueSchedule} from './schedule-fixture.ts';
 import { SOURCES, compatiblePlayers, parseListings, tvappPlayers } from '../lib/football/adapters/sources.ts';
 import { matchObservation } from '../lib/football/domain/matching.ts';
-import { BoardSchema, CandidateLocatorSchema } from '../lib/football/shared.ts';
+import { BoardSchema, CandidateLocatorSchema, type Game } from '../lib/football/shared.ts';
 import { validEventPagePair } from '../lib/playback/providers/event-page-policy.ts';
 import { tvappProvider } from '../lib/playback/providers/tvapp.ts';
 import type { Requester } from '../lib/playback/providers/public-page.ts';
-import { parseScoreboard, validGameId } from '../lib/sunday.ts';
+import { validGameId } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 
 const now=Date.parse('2026-10-08T02:00:00Z');
-const scoreboard=(id:string,away:string,home:string,at=now,awayId='1',homeId='2')=>({events:[{
+const scoreboard=(id:string,away:string,home:string,at=now,awayId='6',homeId='25')=>({events:[{
   id,date:new Date(at).toISOString(),name:`${away} at ${home}`,
   status:{type:{name:'STATUS_SCHEDULED',state:'pre',shortDetail:'10:00 PM ET'}},
   competitions:[{competitors:[
@@ -19,7 +20,8 @@ const scoreboard=(id:string,away:string,home:string,at=now,awayId='1',homeId='2'
     {homeAway:'home',team:{id:homeId,displayName:home,shortDisplayName:home,abbreviation:'HME'}},
   ]}],
 }]});
-const nhl=parseScoreboard(scoreboard('401892456','Edmonton Oilers','Anaheim Ducks'),'nhl')[0];
+const nhl:Game={...parseScoreboard(scoreboard('401892456','Edmonton Oilers','Anaheim Ducks'),'nhl')[0],
+  eventRef:{provider:'espn',league:'nhl',id:'401892456'}};
 
 test('NHL schedule keeps ESPN identities and uses its hockey endpoint',async()=>{
   assert.equal(nhl.id,'nhl-401892456');
@@ -101,8 +103,8 @@ test('NHL providers publish exact locators and reject mixed-sport player routes'
   const player='https://embedsports.me/ice-hockey/anaheim-ducks-vs-edmonton-oilers-stream-2';
   assert.equal(compatiblePlayers(nhl.id,buff.observations[0],`<link rel="canonical" href="${first}"><iframe src="${player}"></iframe>`).length,1);
   assert.equal(validEventPagePair(first,player.replace('/ice-hockey/','/basketball/')),false);
-  assert.equal(validEventPagePair('https://vipbox.fm/onair/nhl/anaheim-ducks-vs-edmonton-oilers',
-    'https://vipbox.fm/live/nhl/anaheim-ducks-vs-edmonton-oilers-1'),true);
+  assert.equal(validEventPagePair('https://vipbox.ga/onair/nhl/anaheim-ducks-vs-edmonton-oilers',
+    'https://vipbox.ga/live/nhl/anaheim-ducks-vs-edmonton-oilers-1'),true);
   assert.equal(validEventPagePair('https://strikeout.im/nhl/stream-anaheim-ducks-vs-edmonton-oilers-live',
     'https://strikeout.im/nhl/1/anaheim-ducks-vs-edmonton-oilers-stream'),true);
   assert.equal(validEventPagePair('https://methstreams.st/event/m-edmonton-oilers-vs-anaheim-ducks-1008',
@@ -112,9 +114,9 @@ test('NHL providers publish exact locators and reject mixed-sport player routes'
 test('NHL TVApp candidate and playback revalidate against the hockey catalog',async()=>{
   const source=SOURCES.find(source=>source.id==='tvapp-nhl');
   assert.ok(source);
-  const match={id:'anaheim-ducks-vs-edmonton-oilers-2591539',
+  const match={id:'2591539',
     title:'Anaheim Ducks vs Edmonton Oilers',category:'hockey',date:now,
-    sources:[{source:'delta',id:'anaheim-ducks-vs-edmonton-oilers-2591539'}]};
+    sources:[{source:'ultra',id:'2591539'}]};
   const observation=parseListings(source,JSON.stringify([match]),now).observations[0];
   assert.deepEqual(matchObservation(observation,[nhl],now),{kind:'matched',gameId:nhl.id});
   const watch='https://tvapp1.pk/watch/2591539';
@@ -122,34 +124,30 @@ test('NHL TVApp candidate and playback revalidate against the hockey catalog',as
     <meta property="og:title" content="${match.title} - Live Stream Free in HD | TheTVApp">
     <meta name="description" content="Watch ${match.title} live stream free in HD on TheTVApp.">
     <div id="player-frame"></div>`;
-  const ref=match.sources[0];
-  const stream={id:ref.id,source:ref.source,streamNo:1,language:'English',hd:true,
-    embedUrl:`https://embed.st/embed/${ref.source}/${ref.id}/1`};
   const urls:string[]=[];
   const read=async(url:string)=>{
     urls.push(url);
-    return JSON.stringify(url.endsWith('/matches/sport/hockey')?[match]:[stream]);
+    return JSON.stringify([match]);
   };
   const players=await tvappPlayers(nhl.id,observation,page,new AbortController().signal,read);
   assert.equal(players.length,1);
   assert.equal(players[0].locator.provider,'tvapp');
-  assert.deepEqual(urls,[source.url,`https://api-backups.handleapi.win/streams/delta/${ref.id}`]);
+  assert.deepEqual(urls,[source.url]);
   if(players[0].locator.provider!=='tvapp')return;
   const requests:string[]=[];
   const requester:Requester=async address=>{
     requests.push(address.href);
-    return new Response(JSON.stringify(address.href.endsWith('/matches/sport/hockey')?[match]:[stream]),
-      {headers:{'content-type':'application/json'}});
+    return new Response(JSON.stringify([match]),{headers:{'content-type':'application/json'}});
   };
   const playback={root:{kind:'playlist' as const,identity:'hockey-fixture',
     async read(){return {status:200 as const,body:null,contentType:'application/vnd.apple.mpegurl'};},
     resolve(){return null;}},close(){}};
   const provider=tvappProvider(requester,async destination=>{
-    assert.equal(destination.href,stream.embedUrl);
+    assert.equal(destination.href,'https://tvapp1.pk/watch/2591539');
     return playback;
   });
   await provider.open(players[0].locator,new AbortController().signal,'probe');
-  assert.deepEqual(requests,[source.url,`https://api-backups.handleapi.win/streams/delta/${ref.id}`]);
+  assert.deepEqual(requests,[source.url]);
 });
 
 test('an older persisted board gains empty NHL status while preserving its metadata',()=>{

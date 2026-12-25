@@ -24,6 +24,24 @@ pub enum League {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum Sport {
+    Football,
+    Basketball,
+    Hockey,
+    Baseball,
+    Motorsport,
+    Combat,
+    Wrestling,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ProviderEventRef {
+    Espn { league: League, id: String },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SourceKind {
     Catalog,
     Pending,
@@ -93,6 +111,10 @@ pub struct Observation {
     pub source_id: String,
     pub url: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sport: Option<Sport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_ref: Option<ProviderEventRef>,
     pub league: Option<League>,
     pub teams: Option<[String; 2]>,
     pub kickoff: Option<i64>,
@@ -136,7 +158,7 @@ pub enum MissingPlayerReason {
     ParserChanged,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(tag = "provider", rename_all_fields = "camelCase")]
 pub enum CandidateLocator {
     #[serde(rename = "streameast")]
@@ -155,6 +177,8 @@ pub enum CandidateLocator {
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_matchup: Option<ExpectedMatchup>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_event: Option<crate::identity::EventIdentity>,
     },
     #[serde(rename = "wikisport")]
     Wikisport { section: String, player_id: String },
@@ -187,6 +211,8 @@ pub enum CandidateLocator {
         kickoff: i64,
         title: String,
         teams: Option<[String; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_event: Option<crate::identity::EventIdentity>,
     },
     #[serde(rename = "tvapp")]
     Tvapp {
@@ -198,10 +224,12 @@ pub enum CandidateLocator {
         kickoff: i64,
         title: String,
         teams: [String; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_event: Option<crate::identity::EventIdentity>,
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExpectedMatchup {
     pub league: League,

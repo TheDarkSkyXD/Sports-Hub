@@ -10,43 +10,45 @@ const catalogUrl='https://bestfreestreaming.app/api/xhr';
 const categoryNames=['','NFL','NBA','NHL','MLB','F1','motogp','UFC','Boxing'];
 const today=readFileSync(new URL('./fixtures/broad-sources/sportsfeed24-today.json',import.meta.url),'utf8');
 
-for(const path of ['/event/f1-singapore-grand-prix-20261011','/f1-singapore-grand-prix-20261011']){
-  test(`MLBBite can read its dated catalog event at ${path}`,async()=>{
-    const collector=createFixtureCollector();
-    const source=SOURCES.find(item=>item.id==='mlbbite-motor-sports');
-    assert.ok(source);
-    const html=`<section id="s-f1"><a class="gc" data-ts="1791741600" href="${path}" title="F1 Singapore Grand Prix"></a></section>`;
-    const listing=collector.parseListings(source,html,at);
-    assert.equal(listing.outcome,'parsed');
-    assert.equal(listing.observations.length,1);
-    const row=listing.observations[0];
-    assert.equal(row.url,`https://mlbbite.org${path}`);
-    assert.equal(row.league,'f1');
-    assert.equal(row.kickoff,1791741600000);
-    collector.enqueueFixture({url:row.url,body:html});
-    assert.equal(await collector.readHtml(row.url,new AbortController().signal),html);
-    assert.deepEqual(collector.fixtureRequests().map(request=>request.url),[row.url]);
-  });
-}
-
-test('MLBBite rejects addresses outside its canonical event and category paths',async()=>{
+test('MLBBite can read its dated MethStreams game page',async()=>{
   const collector=createFixtureCollector();
+  const source=SOURCES.find(item=>item.id==='mlbbite-nfl');
+  assert.ok(source);
+  const path='/game/m-buffalo-bills-vs-new-york-jets-1115';
+  const html=`<section class="mq-sched"><a class="mq-game" href="${path}" title="Buffalo Bills vs New York Jets"><time datetime="2026-11-15T18:00:00Z" data-at="1794765600">1:00 PM ET</time></a></section>`;
+  const archived={...source,url:'https://methstreams.ch/update/nfl',family:'published-events'};
+  const listing=collector.parseListings(archived,html,Date.parse('2026-11-15T12:00:00Z'));
+  assert.equal(listing.outcome,'parsed');
+  assert.equal(listing.observations.length,1);
+  const row=listing.observations[0];
+  assert.equal(row.url,`https://methstreams.ch${path}`);
+  assert.equal(row.league,'nfl');
+  assert.equal(row.kickoff,1794765600000);
+  collector.enqueueFixture({url:row.url,body:html});
+  assert.equal(await collector.readHtml(row.url,new AbortController().signal),html);
+  assert.deepEqual(collector.fixtureRequests().map(request=>request.url),[row.url]);
+});
+
+test('MLBBite rejects addresses outside its canonical game and league paths',async()=>{
+  const collector=createFixtureCollector();
+  const game='https://methstreams.ch/game/m-buffalo-bills-vs-new-york-jets-1115';
   const rejected=[
-    'http://mlbbite.org/event/f1-singapore-grand-prix-20261011',
-    'https://other.example/event/f1-singapore-grand-prix-20261011',
-    'https://user@mlbbite.org/event/f1-singapore-grand-prix-20261011',
-    'https://mlbbite.org:8443/event/f1-singapore-grand-prix-20261011',
-    'https://mlbbite.org/event/f1-singapore-grand-prix-20261011?stream=1',
-    'https://mlbbite.org/event/f1-singapore-grand-prix-20261011#player',
-    'https://mlbbite.org/event/',
-    'https://mlbbite.org/event/F1-singapore-grand-prix-20261011',
-    'https://mlbbite.org/event/f1_singapore_grand_prix',
-    'https://mlbbite.org/event/f1-singapore-grand-prix-20261011/',
-    'https://mlbbite.org/event/f1-singapore-grand-prix-20261011/extra',
-    'https://mlbbite.org/event/f1%2Fsingapore-grand-prix',
-    'https://mlbbite.org/f1--singapore-grand-prix',
+    game.replace('https:','http:'),
+    game.replace('methstreams.ch','other.example'),
+    game.replace('https://','https://user@'),
+    game.replace('methstreams.ch','methstreams.ch:8443'),
+    `${game}?stream=1`,
+    `${game}#player`,
+    'https://methstreams.ch/game/',
+    game.replace('m-buffalo','M-buffalo'),
+    game.replace('-1115','-111'),
+    `${game}/`,
+    `${game}/extra`,
+    'https://methstreams.ch/game/nfl-network-m',
+    'https://methstreams.ch/update/soccer',
+    'https://mlbbite.org/NFL',
   ];
-  assert.equal(collector.allowedDiscoveryUrl('https://mlbbite.org:443/event/f1-singapore-grand-prix-20261011'),false);
+  assert.equal(collector.allowedDiscoveryUrl(game.replace('methstreams.ch','methstreams.ch:443')),false);
   for(const url of rejected){
     assert.equal(collector.allowedDiscoveryUrl(url),false,url);
     await assert.rejects(collector.readHtml(url,new AbortController().signal),error=>

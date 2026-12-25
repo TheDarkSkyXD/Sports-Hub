@@ -48,6 +48,7 @@ test('a selected numeric StreamEast server permits only its exact SSO handoff',(
 test('published Sportsurge redirects allow one canonical hop and repeated hooks',()=>{
   const pairs=[
     ['https://dudestream1.com/mawhgte57fdt5rnb67','https://dudestream1.com/nfl2/'],
+    ['https://dudestream1.com/forti45','https://dudestream1.com/nfl4/'],
     ['https://mygoodstream.pw/short/Zg8aR0CjNe','https://v2.mygoodstream.pw/watch/1457eddfd3e21817893326ba'],
     ['https://shd247.world/live-go-streaming-27.html','https://streamhd247.click/live-go-streaming-27.html'],
   ];
@@ -65,7 +66,8 @@ test('published Sportsurge redirects allow one canonical hop and repeated hooks'
 
 test('published Sportsurge redirects reject changed routes and unsafe targets',()=>{
   const cases=[
-    ['https://dudestream1.com/mawhgte57fdt5rnb67','https://dudestream1.com/nfl3/'],
+    ['https://dudestream1.com/mawhgte57fdt5rnb67','https://dudestream1.com/mlb3/'],
+    ['https://dudestream1.com/forti45','https://dudestream1.com/nfl4/live'],
     ['https://mygoodstream.pw/short/Zg8aR0CjNe','https://v2.mygoodstream.pw/watch/not-a-24-hex-id'],
     ['https://shd247.world/live-go-streaming-27.html','https://streamhd247.click/live-go-streaming-28.html'],
     ['https://shd247.world/live-go-streaming-27.html','http://streamhd247.click/live-go-streaming-27.html'],

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createFixtureCollector,SOURCES} from '../lib/football/adapters/sources.ts';
 import {validEventPagePair} from '../lib/playback/providers/event-page-policy.ts';
-import type {Observation} from '../lib/football/shared.ts';
+import {GameSchema,type Observation} from '../lib/football/shared.ts';
+import {matchObservation} from '../lib/football/domain/matching.ts';
 
 const at=Date.parse('2026-10-12T14:00:00Z');
 const eventUrl='https://ms.buffstream.io/mma-streams/dana-whites-contender-series-season-10-week-10-live-stream';
@@ -32,6 +33,41 @@ for(const id of ['markkystreams-ufc','ecrackstreams-ufc','crackstreams-so-ufc','
     assert.equal(validEventPagePair(eventUrl,`${playerUrl}?redirect=https://example.com`),false);
   });
 }
+
+test('the published SmackDown card survives its streaming suffix without admitting generic WWE links',async()=>{
+  const collector=createFixtureCollector();
+  const source=SOURCES.find(row=>row.id==='streameasthd-wwe');
+  assert.ok(source);
+  const url='https://streameasthd.app/wwe-streams/wwe-friday-night-smackdown-live-stream';
+  const server='https://sportsframe.me/boxing/wwe-friday-night-smackdown-stream-1';
+  const cards=`<h1>WWE Schedule</h1>
+    <a href="https://streameasthd.app/wwe-streams/wwe-ppv-events-live-stream"><h4>WWE PPV Events vs Watch Live Stream</h4><p>2026-12-18, Friday - 12:00 am ET</p></a>
+    <a href="${url}"><h4>WWE Friday Night Smackdown vs Stream Online</h4><p>2026-12-18, Friday - 08:00 pm ET</p></a>`;
+  const {observations}=collector.parseListings(source,cards,Date.parse('2026-12-18T15:00Z'));
+  assert.deepEqual(observations.map(row=>[row.title,row.league,row.kickoff]),
+    [['WWE Friday Night SmackDown','wwe',Date.parse('2026-12-19T01:00Z')]]);
+  const [feed]=await collector.resolvePlayers('wwe-1',observations[0],
+    `<link rel="canonical" href="${url}"><iframe src="${server}"></iframe>`,new AbortController().signal);
+  assert.deepEqual(feed?.locator,{provider:'event-page',gameId:'wwe-1',eventUrl:url,serverUrl:server});
+});
+
+test('short Collision listings match the full AEW show name only on the correct broadcast date',()=>{
+  const collector=createFixtureCollector();
+  const now=Date.parse('2026-12-18T15:00Z');
+  const game=GameSchema.parse({id:'aew-63425285301383',league:'aew',name:'AEW Saturday Night Collision',
+    date:'2026-12-20T01:00:00.000Z',wrestling:{eventId:'63425285301383'},status:'unknown',lifecycle:'unknown',detail:'Status unavailable'});
+  const listing=`<a href="https://ms.buffstream.io/mma-streams/aew-collision-live-stream"><h4>AEW Collision vs Full Live Stream</h4><p>2026-12-18, Friday - 08:00 pm ET</p></a>`;
+  for(const id of ['markkystreams-ufc','ecrackstreams-ufc','crackstreams-so-ufc','crackstreams-ws-ufc','streameasthd-ufc']){
+    const source=SOURCES.find(row=>row.id===id);
+    assert.ok(source);
+    const [early]=collector.parseListings(source,listing,now).observations;
+    assert.equal(early.title,'AEW Collision');
+    assert.equal(matchObservation(early,[game],now).kind,'unmatched');
+    const [onTime]=collector.parseListings(source,listing.replace('18, Friday','19, Saturday'),now).observations;
+    assert.deepEqual(matchObservation(onTime,[game],now),{kind:'matched',gameId:game.id});
+    assert.equal(matchObservation({...onTime,title:'AEW Dynamite'},[game],now).kind,'unmatched');
+  }
+});
 
 const eventCases=[
   {ids:['markkystreams-boxing','ecrackstreams-boxing','crackstreams-so-boxing','crackstreams-ws-boxing','streameasthd-boxing'],

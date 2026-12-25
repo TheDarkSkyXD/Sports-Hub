@@ -2,9 +2,9 @@ use crate::{
     event_policy::valid_event_page_pair,
     html::{HtmlDoc, attr, text_without_excluded},
     listing_json::{
-        SportsbiteEvent, SportsfeedGame, StreamedEvent, SwacEvent, sportsbite_event_url,
-        sportsfeed_event_url, sportsfeed_kickoff, sportsfeed_link_id, streamed_event_url,
-        swac_matchup, valid_sportsbite_event, valid_streamed_event, valid_streamed_id,
+        LiveSportProEvent, SportsbiteEvent, SportsfeedGame, SwacEvent, livesportpro_event_url,
+        sportsbite_event_url, sportsfeed_event_url, sportsfeed_kickoff, sportsfeed_link_id,
+        swac_matchup, valid_catalog_event_id, valid_livesportpro_event, valid_sportsbite_event,
     },
     time::{digest, player_id},
     types::{CandidateLocator, MissingPlayerReason, Observation, ResolvedPlayer},
@@ -51,14 +51,10 @@ fn swac_player(observation: &Observation, body: &str) -> Vec<ResolvedPlayer> {
     let Ok(event) = serde_json::from_str::<SwacEvent>(body) else {
         return vec![];
     };
-    let Some((teams, kickoff)) = swac_matchup(&event) else {
+    let Some((teams, kickoff, _)) = swac_matchup(&event) else {
         return vec![];
     };
-    if observation.url
-        != format!(
-            "https://tv.swac.org/program-group/e1dbe7ec9a7e686b42b53ab33c3e30e4/program/{}",
-            event.id
-        )
+    if observation.url != crate::http::swac_program_url(&event.id)
         || observation.kickoff != Some(kickoff)
         || observation.title != format!("{} vs {}", teams[0], teams[1])
         || observation.teams != Some(teams)
@@ -179,7 +175,7 @@ fn ppv_players(game_id: &str, observation: &Observation, body: &str) -> Vec<Reso
                     crate::wrestling::league(&root.name).unwrap_or(crate::types::League::Wrestling),
                 )
                 || observation.teams.is_some()
-                || observation.id != format!("ppv:{}", root.id)
+                || observation.id != format!("{}:{}", observation.source_id, root.id)
                 || observation.title != root.name.split_whitespace().collect::<Vec<_>>().join(" ")
                 || !observation.kickoff.is_some_and(|kickoff| {
                     crate::wrestling::ppv_route(
@@ -266,10 +262,12 @@ fn sportsbite_players(
     let mut seen = HashMap::new();
     static STREAM_ID: OnceLock<Regex> = OnceLock::new();
     let stream_id = STREAM_ID.get_or_init(|| {
-        Regex::new(r"^fg-[a-z0-9-]+$").expect("fixed SportsBite stream expression")
+        Regex::new(r"^(?:fg-[a-z0-9-]+|ppv-[1-9][0-9]{0,18})$")
+            .expect("fixed SportsBite stream expression")
     });
     for stream in event.streams {
         if stream.format != "iframe"
+            || stream.id.starts_with("ppv-") != event.event_key.starts_with("ppv-")
             || !stream_id.is_match(&stream.id)
             || !valid_event_page_pair(&observation.url, &stream.manifest_url)
         {
@@ -383,7 +381,9 @@ fn sportsfeed_players(
                 .map(|link| link.website_link.as_str()),
         );
     for url in links.filter(|value| !value.is_empty()) {
-        if !valid_event_page_pair(&observation.url, url) || seen.contains_key(url) {
+        if seen.contains_key(url)
+            || !crate::event_policy::sportsfeed_pair(&observation.url, url, game_id, Some(&game))
+        {
             continue;
         }
         let player = ResolvedPlayer {
@@ -430,44 +430,29 @@ fn sportsfeed_missing(observation: &Observation, body: &str) -> MissingPlayerRea
     }
 }
 
-pub(crate) fn streamed_identity(event: &StreamedEvent, observation: &Observation) -> bool {
-    let wrestling = matches!(
-        observation.league,
-        Some(
-            crate::types::League::Wwe
-                | crate::types::League::Tna
-                | crate::types::League::Aew
-                | crate::types::League::Wrestling
-        )
-    );
-    let teams = if wrestling {
-        None
-    } else {
-        event
-            .teams
-            .as_ref()
-            .map(|teams| [teams.home.name.clone(), teams.away.name.clone()])
-    };
-    valid_streamed_id(&event.id)
-        && observation.url == streamed_event_url(&observation.source_id, &event.id)
-        && observation.title == event.title
-        && observation.kickoff == Some(event.date)
-        && observation.teams == teams
-        && (!wrestling
-            || matches!(event.category.as_str(), "fight" | "wrestling")
-                && crate::wrestling::league(&event.title).or_else(|| {
-                    (event.category == "wrestling").then_some(crate::types::League::Wrestling)
-                }) == observation.league)
+pub(crate) fn livesportpro_publication(
+    event: &LiveSportProEvent,
+    observation: &Observation,
+) -> Option<crate::identity::Publication> {
+    let row = event.publication()?;
+    (valid_catalog_event_id(&event.id)
+        && observation.url == livesportpro_event_url(&event.id)
+        && observation.kickoff == row.kickoff
+        && crate::identity::compare_observation(observation, &row)
+            == crate::identity::Comparison::Matches
+        && (observation.league.map(crate::identity::sport) != Some(crate::types::Sport::Wrestling)
+            || row.league == observation.league))
+        .then_some(row)
 }
 
-fn streamed_missing(observation: &Observation, body: &str) -> MissingPlayerReason {
-    let Ok(event) = serde_json::from_str::<StreamedEvent>(body) else {
+fn livesportpro_missing(observation: &Observation, body: &str) -> MissingPlayerReason {
+    let Ok(event) = serde_json::from_str::<LiveSportProEvent>(body) else {
         return MissingPlayerReason::ParserChanged;
     };
-    if !valid_streamed_event(&event) {
+    if !valid_livesportpro_event(&event) {
         return MissingPlayerReason::ParserChanged;
     }
-    if !streamed_identity(&event, observation) {
+    if livesportpro_publication(&event, observation).is_none() {
         return MissingPlayerReason::ConflictingGame;
     }
     if !event.sources.is_empty() {
@@ -492,6 +477,48 @@ struct StreamcenterRow {
 struct StreamcenterDetail {
     event: crate::listing_json::StreamcenterMatch,
     streams: Vec<StreamcenterRow>,
+}
+
+pub(crate) fn streamcenter_link_id(id: &str) -> bool {
+    cached_regex!(r"^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+        .unwrap()
+        .is_match(id)
+}
+
+fn valid_streamcenter_players(streams: &[StreamcenterRow], watch: &str) -> bool {
+    let mut ids = std::collections::HashSet::new();
+    let mut numbers = std::collections::HashSet::new();
+    streams.len() <= 24
+        && streams.iter().all(|row| {
+            row.source == "iframe"
+                && row.web_url == watch
+                && (1..=100).contains(&row.stream_no)
+                && streamcenter_link_id(&row.id)
+                && cached_regex!(
+                    r"^https://(?:streame[.]center|streamec[.]st)/embed/ch[0-9]{1,4}[.]php$"
+                )
+                .unwrap()
+                .is_match(&row.embed_url)
+                && ids.insert(&row.id)
+                && numbers.insert(row.stream_no)
+        })
+}
+
+pub(crate) fn select_streamcenter_player(
+    body: &str,
+    watch: &str,
+    link: &str,
+) -> Result<String, &'static str> {
+    let streams: Vec<StreamcenterRow> =
+        serde_json::from_str(body).map_err(|_| "StreamCenter streams changed")?;
+    if !valid_streamcenter_players(&streams, watch) {
+        return Err("StreamCenter streams changed");
+    }
+    streams
+        .into_iter()
+        .find(|row| row.id == link)
+        .map(|row| row.embed_url)
+        .ok_or("StreamCenter selected player changed")
 }
 
 fn streamcenter_players(
@@ -525,27 +552,8 @@ fn streamcenter_players(
         || observation.kickoff != Some(event.date)
         || observation.title != format!("{} vs {}", event.teams.home.name, event.teams.away.name)
         || observation.teams != Some([event.teams.home.name.clone(), event.teams.away.name.clone()])
-        || detail.streams.len() > 24
+        || !valid_streamcenter_players(&detail.streams, &watch)
     {
-        return vec![];
-    }
-    let mut ids = std::collections::HashSet::new();
-    let mut numbers = std::collections::HashSet::new();
-    if detail.streams.iter().any(|row| {
-        row.source != "iframe"
-            || row.web_url != watch
-            || !(1..=100).contains(&row.stream_no)
-            || !cached_regex!(
-                r"^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
-            )
-            .unwrap()
-            .is_match(&row.id)
-            || !cached_regex!(r"^https://streame[.]center/embed/ch[0-9]{1,4}[.]php$")
-                .unwrap()
-                .is_match(&row.embed_url)
-            || !ids.insert(&row.id)
-            || !numbers.insert(row.stream_no)
-    }) {
         return vec![];
     }
     detail
@@ -561,6 +569,80 @@ fn streamcenter_players(
             },
         })
         .collect()
+}
+
+fn piratecat_players(
+    game_id: &str,
+    observation: &Observation,
+    body: &str,
+) -> Result<Vec<ResolvedPlayer>, MissingPlayerReason> {
+    let schedule = crate::listing_json::piratecat_schedule(body)
+        .map_err(|_| MissingPlayerReason::ParserChanged)?;
+    let mut matches = schedule
+        .games
+        .iter()
+        .filter(|game| observation.id == format!("piratecat:{}:{}", schedule.date, game.id));
+    let game = matches.next().ok_or(MissingPlayerReason::ConflictingGame)?;
+    let publication = game
+        .observation(&schedule.date, observation.observed_at)
+        .ok_or(MissingPlayerReason::ParserChanged)?;
+    if matches.next().is_some()
+        || observation.url != publication.url
+        || observation.kickoff != publication.kickoff
+        || crate::identity::compare_observation(observation, &(&publication).into())
+            != crate::identity::Comparison::Matches
+    {
+        return Err(MissingPlayerReason::ConflictingGame);
+    }
+    let mut players = Vec::new();
+    for (side, streams) in [("home", &game.home_streams), ("away", &game.away_streams)] {
+        let mut channels = HashMap::new();
+        for key in streams
+            .iter()
+            .filter_map(|stream| stream.get("key").and_then(serde_json::Value::as_str))
+        {
+            *channels.entry(key).or_insert(0_usize) += 1;
+        }
+        for stream in streams {
+            let Some(key) = stream.get("key").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if channels[key] != 1 {
+                continue;
+            }
+            let Some(published_url) = stream.get("url").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some((url, number)) = crate::listing_json::piratecat_player_url(published_url, key)
+            else {
+                continue;
+            };
+            let locator = CandidateLocator::CatalogStream {
+                game_id: game_id.into(),
+                source: "piratecat".into(),
+                event_url: publication.url.clone(),
+                event_id: game.id.clone(),
+                source_name: side.into(),
+                source_id: url,
+                stream_no: number,
+                kickoff: publication
+                    .kickoff
+                    .ok_or(MissingPlayerReason::ParserChanged)?,
+                title: publication.title.clone(),
+                teams: publication.teams.clone(),
+                expected_event: None,
+            };
+            players.push(ResolvedPlayer {
+                id: player_id(
+                    "catalog-stream",
+                    &serde_json::to_string(&locator).expect("typed locator"),
+                ),
+                label: format!("Piratecat · {side} · Stream {number}"),
+                locator,
+            });
+        }
+    }
+    Ok(players)
 }
 
 pub fn compatible_json_players(
@@ -580,8 +662,12 @@ pub fn compatible_json_players(
             Some(tvapp_html_player(game_id, observation, body))
         }
         "swac" => Some(swac_player(observation, body)),
-        "ppv" => Some(ppv_players(game_id, observation, body)),
-        "sportsbite" | "sportsfeed24" | "streamed" | "sportsupa" | "livesportpro" => Some(vec![]),
+        "rockyvideo" | "streamfree" => {
+            Some(crate::embed_catalog::players(game_id, observation, body).unwrap_or_default())
+        }
+        "piratecat" => Some(piratecat_players(game_id, observation, body).unwrap_or_default()),
+        "ppv" | "sportsupa" => Some(ppv_players(game_id, observation, body)),
+        "sportsbite" | "sportsfeed24" | "livesportpro" => Some(vec![]),
         _ => None,
     }
 }
@@ -594,6 +680,7 @@ pub fn resolved_json_players(
     match observation.source_id.as_str() {
         "sportsbite" => Some(sportsbite_players(game_id, observation, body)),
         "sportsfeed24" => Some(sportsfeed_players(game_id, observation, body)),
+        "piratecat" => Some(piratecat_players(game_id, observation, body)),
         _ => None,
     }
 }
@@ -603,7 +690,19 @@ pub fn missing_json_reason(observation: &Observation, body: &str) -> Option<Miss
         "tvapp" | "tvapp-nba" | "tvapp-nhl" | "tvapp-mlb" => Some(tvapp_missing(body)),
         "sportsbite" => Some(sportsbite_missing(observation, body)),
         "sportsfeed24" => Some(sportsfeed_missing(observation, body)),
-        "streamed" | "sportsupa" | "livesportpro" => Some(streamed_missing(observation, body)),
+        "rockyvideo" | "streamfree" => {
+            Some(match crate::embed_catalog::players("", observation, body) {
+                Ok(players) if players.is_empty() => prospective_reason(observation),
+                Ok(_) => MissingPlayerReason::UnsupportedPlayer,
+                Err(reason) => reason,
+            })
+        }
+        "piratecat" => Some(match piratecat_players("", observation, body) {
+            Ok(players) if players.is_empty() => prospective_reason(observation),
+            Ok(_) => MissingPlayerReason::UnsupportedPlayer,
+            Err(reason) => reason,
+        }),
+        "livesportpro" => Some(livesportpro_missing(observation, body)),
         _ => None,
     }
 }
@@ -611,6 +710,39 @@ pub fn missing_json_reason(observation: &Observation, body: &str) -> Option<Miss
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sportsupa_publishes_the_ppv_catalog_it_mirrors() {
+        let registry = crate::registry::SourceRegistry::parse(include_str!(
+            "../../../lib/football/source-registry.json"
+        ))
+        .unwrap();
+        let source = registry.get("sportsupa").unwrap();
+        assert_eq!(source.url, "https://api.ppv.st/api/streams");
+        let event = serde_json::json!({
+            "id":32183, "name":"Indiana Pacers vs. Philadelphia 76ers", "tag":"NBA", "source_tag":"HD | Home",
+            "uri_name":"nba/2026-11-15/ind-phi", "starts_at":1_794_765_600_i64, "ends_at":1_794_776_400_i64,
+            "always_live":0, "locale":"en", "category_name":"Basketball",
+            "iframe":"https://taifood-blog.asia/embed/nba/2026-11-15/ind-phi", "substreams":[]
+        });
+        let catalog = serde_json::json!({"success":true,"streams":[{"category":"Basketball","streams":[event]}]});
+        let listing =
+            crate::listing_json::parse_json(source, &catalog.to_string(), 1_794_744_000_000)
+                .unwrap();
+        assert_eq!(listing.outcome, crate::types::ListingOutcome::Parsed);
+        let observation = &listing.observations[0];
+        assert_eq!(observation.id, "sportsupa:32183");
+        assert_eq!(
+            observation.url,
+            "https://ppv.st/live/nba/2026-11-15/ind-phi"
+        );
+        let players = compatible_json_players("nba-1", observation, &event.to_string()).unwrap();
+        assert!(matches!(
+            &players[..],
+            [ResolvedPlayer { locator: CandidateLocator::EventPage { server_url, .. }, .. }]
+                if server_url == "https://taifood-blog.asia/embed/nba/2026-11-15/ind-phi"
+        ));
+    }
 
     #[test]
     fn ppv_migrated_api_iframes_preserve_published_urls_and_substream_identity() {

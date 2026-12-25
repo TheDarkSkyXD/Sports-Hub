@@ -55,11 +55,12 @@ test('captured StreamEast nonfootball rows become valid same-event selected serv
     const event=result.events[0];
     assert.equal(event.id,`${league}:${id}`);
     assert.equal(event.espnEventId,espnId);
-    const game:Game={id:`${league}-${espnId}`,league:event.league,name:event.title,date:new Date(event.kickoff).toISOString(),
+    const game:Game={id:`${league}-${espnId}`,eventRef:{provider:'espn',league:event.league,id:espnId},league:event.league,name:event.title,date:new Date(event.kickoff).toISOString(),
       home:{name:event.teams[1],short:event.teams[1],abbreviation:'HOM',color:'112233',score:null},
       away:{name:event.teams[0],short:event.teams[0],abbreviation:'AWY',color:'332211',score:null},
       status:'pre',lifecycle:'scheduled',detail:'Scheduled',redzone:false};
-    assert.equal(streameastEvidence(event).externalGameId,game.id);
+    assert.equal(streameastEvidence(event).externalGameId,null);
+    assert.deepEqual(streameastObservation(event,at).eventRef,{provider:'espn',league:event.league,id:espnId});
     const match=createSourceEventMatcher([game])(streameastObservation(event,at),streameastEvidence(event),at);
     assert.deepEqual(match.match,{kind:'matched',gameId:game.id});
     event.detail={kind:'collected',at,servers:[{id:'2',label:'Server 2',url:`${event.url}2`,availability:{kind:'free-page'}}]};

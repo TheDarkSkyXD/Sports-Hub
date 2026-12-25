@@ -10,7 +10,9 @@ test('room-source commands preserve repeated results and share full-snapshot out
     const room=await run.coordinator.command({kind:'room-sources'});
     assert.equal(room.kind,'room-sources');if(room.kind!=='room-sources')throw new Error('Expected room summary');
     assert.equal(room.snapshot.collecting,false);
-    assert.deepEqual(room.snapshot.games[0],{gameId:'game-0',candidates:[],pending:false});
+    assert.deepEqual(room.snapshot.games[0],{gameId:'game-0',candidates:[],pending:false,
+      health:{counts:{available:0,waiting:0,queued:0,active:0,deferred:0,scheduled:0,unavailable:0},
+        status:{kind:'no-current-feed'},nextRetryAt:null},watchable:false});
     run.setClock(at+1);
     const cached=await run.coordinator.command({kind:'room-sources'});
     assert.equal(cached.kind,'room-sources');if(cached.kind!=='room-sources')throw new Error('Expected room summary');

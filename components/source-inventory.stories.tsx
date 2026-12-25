@@ -5,11 +5,12 @@ import { SourcesSnapshotSchema, type SourcesSnapshot } from '../lib/football/sha
 import { productBoard, sourcesSnapshot } from '../.storybook/fixtures';
 import { MockApi } from '../.storybook/story-runtime';
 import { SourceInventory } from './source-inventory';
+import policy from '../lib/playback/verification-policy.json';
 
 const at=Date.now();
 const link=(sourceId:string,title:string,gameId:string)=>({sourceId,title,gameId,url:`https://example.invalid/${sourceId}/${gameId}`,observedAt:at,freshness:'fresh' as const});
 const mixedSnapshot=SourcesSnapshotSchema.parse({
-  ...sourcesSnapshot,at,windowStartAt:at-60_000,browserCollectorsAvailable:true,
+  ...sourcesSnapshot,at,windowStartAt:at-policy.workingRecheckMs,browserCollectorsAvailable:true,
   sources:[
     {...sourcesSnapshot.sources[0],lastAttempt:{at:at-45_000,outcome:'parsed'},listingCount:2,matchedGameCount:2,compatibleFeedCount:1,freeChoiceCount:3,workingChoiceCount:1,
       links:[{title:'Packers at Bears',url:'https://example.invalid/sportsurge/401',gameId:'401',observedAt:at,freshness:'fresh'},

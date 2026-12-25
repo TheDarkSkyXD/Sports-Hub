@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import registry from '../lib/football/source-registry.json' with {type:'json'};
+import { LeagueSchema } from '../lib/football/shared.ts';
 
 const standalone=resolve(process.env.SUNDAY_ROOM_STANDALONE_ROOT ?? '.next/standalone');
 for(const name of ['target','src','Cargo.toml','Cargo.lock'])
@@ -20,10 +22,9 @@ try {
       try {
         if(message.id===1){
           assert.equal(message.reply.kind,'sources');
-          assert.equal(message.reply.snapshot.sources.length,47);
-          for (const id of ['streamed','sportsfeed24','livesportpro','crichd','sportsbite'])
-            assert.ok(message.reply.snapshot.sources.some(source=>source.id===id),`Missing ${id}`);
-          assert.equal(message.reply.snapshot.scheduleScopes.length,14);
+          const {sources,scheduleScopes}=message.reply.snapshot;
+          assert.deepEqual(sources.map(source=>source.id).sort(),registry.map(source=>source.id).sort());
+          assert.deepEqual(scheduleScopes.map(scope=>scope.league).sort(),[...LeagueSchema.options].sort());
           worker.postMessage({id:2,command:{kind:'stop'}});
         }
         if(message.id===2){assert.equal(message.reply.kind,'ok');done();}
@@ -31,7 +32,7 @@ try {
     });
     worker.postMessage({id:1,command:{kind:'sources'}});
   });
-  console.log('Standalone feed worker loaded 47 sources and 14 league scopes, then stopped.');
+  console.log(`Standalone feed worker loaded ${registry.length} sources and ${LeagueSchema.options.length} league scopes, then stopped.`);
 }finally{
   clearTimeout(timer);
   await worker.terminate();

@@ -3,7 +3,7 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 
 enum StoreAccess {
-    Standalone(Option<crate::pipeline::store::Store>),
+    Standalone(Option<Box<crate::pipeline::store::Store>>),
     Attached(Arc<Mutex<crate::pipeline::Pipeline>>),
 }
 
@@ -27,7 +27,7 @@ impl NativeStore {
         )
         .map_err(napi::Error::from_reason)?;
         Ok(Self {
-            inner: Mutex::new(StoreAccess::Standalone(Some(store))),
+            inner: Mutex::new(StoreAccess::Standalone(Some(Box::new(store)))),
         })
     }
 
@@ -66,11 +66,14 @@ impl NativeStore {
                 return Err(napi::Error::from_reason("pipeline-already-attached"));
             }
         };
-        let pipeline = crate::pipeline::Pipeline::with_store(store, &config_json)
+        let pipeline = crate::pipeline::Pipeline::with_store(*store, &config_json)
             .map_err(napi::Error::from_reason)?;
         let inner = Arc::new(Mutex::new(pipeline));
         *access = StoreAccess::Attached(Arc::clone(&inner));
-        Ok(NativePipeline { inner })
+        Ok(NativePipeline {
+            inner,
+            sources: None,
+        })
     }
 }
 
@@ -86,6 +89,7 @@ pub fn pipeline_domain(operation: String, input_json: String) -> napi::Result<St
 #[napi]
 pub struct NativePipeline {
     inner: Arc<Mutex<crate::pipeline::Pipeline>>,
+    sources: Option<crate::source_runner::SourceRunner>,
 }
 
 #[napi]
@@ -96,14 +100,42 @@ impl NativePipeline {
             .map_err(napi::Error::from_reason)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(pipeline)),
+            sources: None,
         })
     }
 
     #[napi]
-    pub fn step(&self, input_json: String, at: Option<i64>) -> napi::Result<String> {
-        let input = serde_json::from_str(&input_json)
+    pub fn attach_collector(&mut self, collector: &crate::Collector) -> napi::Result<()> {
+        if self.sources.is_some() {
+            return Err(napi::Error::from_reason(
+                "Source collector already attached",
+            ));
+        }
+        self.sources = Some(crate::source_runner::SourceRunner::new(collector));
+        Ok(())
+    }
+
+    #[napi]
+    pub fn collect<'env>(
+        &mut self,
+        env: &'env napi::Env,
+        id: i64,
+        at: Option<i64>,
+    ) -> napi::Result<napi::bindgen_prelude::Object<'env>> {
+        self.sources
+            .as_mut()
+            .ok_or_else(|| napi::Error::from_reason("Missing source collector"))?
+            .start(env, id as u64, at)
+    }
+
+    #[napi]
+    pub fn step(&mut self, input_json: String, at: Option<i64>) -> napi::Result<String> {
+        let mut input = serde_json::from_str(&input_json)
             .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-        let batch = self
+        if let Some(sources) = &mut self.sources {
+            sources.finish(&mut input);
+        }
+        let mut batch = self
             .inner
             .lock()
             .step(
@@ -111,6 +143,9 @@ impl NativePipeline {
                 at.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
             )
             .map_err(napi::Error::from_reason)?;
+        if let Some(sources) = &mut self.sources {
+            sources.capture(&mut batch);
+        }
         serde_json::to_string(&batch).map_err(|error| napi::Error::from_reason(error.to_string()))
     }
 }

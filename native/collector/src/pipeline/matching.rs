@@ -1,18 +1,30 @@
 //! Schedule and source-event matching.
-use super::{
-    domain::{feed_calendar_day, feed_eligible},
-    model::*,
+use super::{domain::feed_eligible, model::*};
+pub use crate::identity::{
+    combat_card_title, wrestling_event_key, wrestling_promotion, wrestling_show_key,
 };
+use crate::identity::{combat_titles_match, race_session_in_title};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
-use unicode_normalization::UnicodeNormalization;
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static EVENT_MATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ALIAS_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INDEX_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(super) fn index_preparations(reset: bool) -> usize {
+    INDEX_PREPARATIONS.with(|counter| {
+        if reset {
+            counter.replace(0)
+        } else {
+            counter.get()
+        }
+    })
 }
 #[cfg(test)]
 pub(super) fn alias_preparations(reset: bool) -> usize {
@@ -25,70 +37,15 @@ pub(super) fn alias_preparations(reset: bool) -> usize {
     })
 }
 
-pub fn normalized_name(value: &str) -> String {
-    let decomposed: String = value
-        .nfkd()
-        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
-        .collect::<String>()
-        .to_lowercase();
-    cached_regex!(r"\band\b")
-        .unwrap()
-        .replace_all(&decomposed, "&")
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect()
-}
+pub use crate::identity::normalized_name;
+use crate::identity::{AliasOwners, alias_key, catalog};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MatchMode {
     #[default]
     Current,
     InventoryLive,
-}
-
-#[derive(Deserialize)]
-struct CollegeTeam {
-    id: String,
-    aliases: Vec<String>,
-}
-struct CollegeAliases {
-    by_id: HashMap<String, HashSet<String>>,
-    owners: HashMap<String, HashSet<String>>,
-}
-fn college_aliases() -> &'static CollegeAliases {
-    static ALIASES: OnceLock<CollegeAliases> = OnceLock::new();
-    ALIASES.get_or_init(|| {
-        let source = include_str!("../../../../lib/football/domain/college-teams.generated.ts");
-        let raw = source
-            .split_once(" = [")
-            .expect("college catalog declaration")
-            .1;
-        let json = format!("[{}", raw.trim().trim_end_matches(';'));
-        let rows: Vec<CollegeTeam> =
-            serde_json::from_str(&json).expect("committed college catalog");
-        let mut aliases = CollegeAliases {
-            by_id: HashMap::new(),
-            owners: HashMap::new(),
-        };
-        for row in rows {
-            let names: HashSet<_> = row
-                .aliases
-                .iter()
-                .map(|name| normalized_name(name))
-                .filter(|name| !name.is_empty())
-                .collect();
-            for name in &names {
-                aliases
-                    .owners
-                    .entry(name.clone())
-                    .or_default()
-                    .insert(format!("ncaaf:{}", row.id));
-            }
-            aliases.by_id.insert(row.id, names);
-        }
-        aliases
-    })
 }
 
 struct PreparedMatchup {
@@ -104,50 +61,110 @@ struct MatchupAliases {
     home_id: String,
     away_id: String,
 }
+struct CachedMatch {
+    observation: Observation,
+    future: bool,
+    stale: bool,
+    result: Match,
+}
+
+type MatcherIndex = HashMap<(MatchMode, Option<Vec<League>>), Arc<ObservationMatcher>>;
+
 pub struct GamePreparation {
     games: Vec<Game>,
     matchups: Vec<Option<MatchupAliases>>,
+    owners: Arc<AliasOwners>,
+    references: HashMap<crate::types::ProviderEventRef, Vec<usize>>,
+    indexes: Mutex<MatcherIndex>,
+    matches: Mutex<HashMap<MatchMode, HashMap<String, CachedMatch>>>,
 }
 impl GamePreparation {
     pub fn new(games: &[Game]) -> Self {
+        let matchups: Vec<_> = games
+            .iter()
+            .map(|game| {
+                game.home()
+                    .zip(game.away())
+                    .map(|(home, away)| MatchupAliases {
+                        home: aliases(game, home),
+                        away: aliases(game, away),
+                        home_id: team_id(game, home),
+                        away_id: team_id(game, away),
+                    })
+            })
+            .collect();
+        let mut owners = AliasOwners::default();
+        for (game, pair) in games.iter().zip(&matchups) {
+            if let Some(pair) = pair {
+                for (id, names) in [(&pair.home_id, &pair.home), (&pair.away_id, &pair.away)] {
+                    for name in names {
+                        owners.add(alias_key(game.league, name), id);
+                    }
+                }
+            }
+        }
+        let mut references: HashMap<crate::types::ProviderEventRef, Vec<usize>> = HashMap::new();
+        for (index, game) in games.iter().enumerate() {
+            for reference in [&game.event_ref, &game.session_ref].into_iter().flatten() {
+                let indexes = references.entry(reference.clone()).or_default();
+                if !indexes.contains(&index) {
+                    indexes.push(index);
+                }
+            }
+        }
         Self {
+            indexes: Mutex::new(HashMap::new()),
+            matches: Mutex::new(HashMap::new()),
+            references,
+            owners: Arc::new(owners),
             games: games.to_vec(),
-            matchups: games
-                .iter()
-                .map(|game| {
-                    game.home()
-                        .zip(game.away())
-                        .map(|(home, away)| MatchupAliases {
-                            home: aliases(game, home),
-                            away: aliases(game, away),
-                            home_id: team_id(game, home),
-                            away_id: team_id(game, away),
-                        })
-                })
-                .collect(),
+            matchups,
         }
     }
     pub fn games(&self) -> &[Game] {
         &self.games
     }
+    fn index(&self, mode: MatchMode, leagues: Option<&[League]>) -> Arc<ObservationMatcher> {
+        let scope = leagues.map(|leagues| {
+            let mut scope = leagues.to_vec();
+            scope.sort_unstable();
+            scope.dedup();
+            scope
+        });
+        let mut indexes = self.indexes.lock().expect("matching index cache poisoned");
+        Arc::clone(indexes.entry((mode, scope.clone())).or_insert_with(|| {
+            Arc::new(ObservationMatcher::with_preparation(
+                self,
+                mode,
+                scope.as_deref(),
+            ))
+        }))
+    }
 }
+#[test]
+fn preparing_an_empty_schedule_borrows_known_college_aliases() {
+    let key = alias_key(League::Ncaaf, "alabama");
+    let official = catalog().owners.get(&key).unwrap();
+    let schedule = GamePreparation::new(&[]);
+    let scheduled = schedule.owners.get(&key).unwrap();
+    assert!(
+        std::ptr::eq(official, scheduled),
+        "copied an unchanged catalog entry"
+    );
+}
+
 pub struct ObservationMatcher {
     games: Vec<Game>,
+    leagues: Vec<League>,
     mode: MatchMode,
     prepared: Vec<PreparedMatchup>,
     home_by_alias: HashMap<String, Vec<usize>>,
     away_by_alias: HashMap<String, Vec<usize>>,
-    live_owners: HashMap<String, HashSet<String>>,
+    live_owners: Arc<AliasOwners>,
     college_by_team: HashMap<String, Vec<usize>>,
 }
 fn team_id(game: &Game, team: &Team) -> String {
-    format!(
-        "{}:{}",
-        league_name(game.league),
-        team.id
-            .clone()
-            .unwrap_or_else(|| normalized_name(&team.name))
-    )
+    crate::identity::team_id(game.league, team)
 }
 pub fn league_name(league: League) -> &'static str {
     match league {
@@ -173,35 +190,7 @@ pub fn league_name(league: League) -> &'static str {
 fn aliases(game: &Game, team: &Team) -> HashSet<String> {
     #[cfg(test)]
     ALIAS_PREPARATIONS.set(ALIAS_PREPARATIONS.get() + 1);
-    let mut result = if game.league == League::Ncaaf {
-        team.id
-            .as_ref()
-            .and_then(|id| college_aliases().by_id.get(id))
-            .cloned()
-            .unwrap_or_default()
-    } else {
-        HashSet::new()
-    };
-    for value in [&team.name, &team.short, &team.abbreviation]
-        .into_iter()
-        .chain(team.aliases.iter().flatten())
-    {
-        let name = normalized_name(value);
-        if !name.is_empty() {
-            result.insert(name);
-        }
-    }
-    if game.league == League::Nhl {
-        let extra = match team.id.as_deref() {
-            Some("espn:nhl:21") => Some("Maple Leaf"),
-            Some("espn:nhl:10") => Some("Canadeins"),
-            _ => None,
-        };
-        if let Some(name) = extra {
-            result.insert(normalized_name(name));
-        }
-    }
-    result
+    crate::identity::aliases(game, team)
 }
 fn rejected(reason: &str, ids: Vec<String>) -> Match {
     Match::Unmatched {
@@ -214,7 +203,7 @@ fn matched(game: &Game) -> Match {
         game_id: game.id.clone(),
     }
 }
-fn stale(observation: &Observation, now: i64, fresh_until: Option<i64>) -> bool {
+pub(super) fn stale(observation: &Observation, now: i64, fresh_until: Option<i64>) -> bool {
     now > fresh_until
         .unwrap_or(0)
         .max(observation.observed_at + 30 * 60_000)
@@ -229,6 +218,8 @@ impl ObservationMatcher {
         mode: MatchMode,
         leagues: Option<&[League]>,
     ) -> Self {
+        #[cfg(test)]
+        INDEX_PREPARATIONS.set(INDEX_PREPARATIONS.get() + 1);
         let selected: Vec<_> = preparation
             .games
             .iter()
@@ -240,21 +231,13 @@ impl ObservationMatcher {
             .iter()
             .map(|(index, _)| preparation.matchups[*index].as_ref())
             .collect();
-        let mut live_owners: HashMap<String, HashSet<String>> = HashMap::new();
-        for (index, game) in games.iter().enumerate() {
-            if let Some(pair) = pairs[index] {
-                for (id, names) in [(&pair.home_id, &pair.home), (&pair.away_id, &pair.away)] {
-                    for name in names {
-                        live_owners
-                            .entry(format!("{}:{name}", league_name(game.league)))
-                            .or_default()
-                            .insert(id.clone());
-                    }
-                }
-            }
-        }
+        let live_owners = preparation.owners.clone();
+        let mut leagues: Vec<_> = games.iter().map(|game| game.league).collect();
+        leagues.sort_unstable();
+        leagues.dedup();
         let mut matcher = Self {
             games: games.clone(),
+            leagues,
             mode,
             prepared: Vec::new(),
             home_by_alias: HashMap::new(),
@@ -274,14 +257,7 @@ impl ObservationMatcher {
                         let live = matcher
                             .live_owners
                             .get(&format!("{}:{name}", league_name(game.league)));
-                        let catalog = if game.league == League::Ncaaf {
-                            college_aliases().owners.get(*name)
-                        } else {
-                            None
-                        };
                         live.is_none_or(|owners| owners.len() == 1 && owners.contains(owner))
-                            && catalog
-                                .is_none_or(|owners| owners.len() == 1 && owners.contains(owner))
                     })
                     .cloned()
                     .collect::<HashSet<_>>()
@@ -308,16 +284,7 @@ impl ObservationMatcher {
                     .or_default()
                     .push(p);
             }
-            if game.league == League::Ncaaf
-                && home
-                    .id
-                    .as_ref()
-                    .is_some_and(|id| college_aliases().by_id.contains_key(id))
-                && away
-                    .id
-                    .as_ref()
-                    .is_some_and(|id| college_aliases().by_id.contains_key(id))
-            {
+            if home.id.is_some() && away.id.is_some() {
                 matcher
                     .college_by_team
                     .entry(row.home_id.clone())
@@ -336,26 +303,20 @@ impl ObservationMatcher {
         matcher
     }
 
-    fn anchored(&self, anchor: &str, other: &str) -> Vec<usize> {
-        let (Some(owners), Some(other_owners), Some(active), Some(active_other)) = (
-            college_aliases().owners.get(anchor),
-            college_aliases().owners.get(other),
-            self.live_owners.get(&format!("ncaaf:{anchor}")),
-            self.live_owners.get(&format!("ncaaf:{other}")),
+    fn anchored(&self, league: League, anchor: &str, other: &str) -> Vec<usize> {
+        let (Some(owners), Some(other_owners)) = (
+            self.live_owners.get(&alias_key(league, anchor)),
+            self.live_owners.get(&alias_key(league, other)),
         ) else {
-            return Vec::new();
+            return vec![];
         };
         if owners.len() != 1
             || other_owners.len() <= 1
-            || active.len() != 1
-            || active_other.iter().any(|id| !other_owners.contains(id))
+            || catalog().owners.get(&alias_key(league, anchor)) != Some(owners)
         {
-            return Vec::new();
+            return vec![];
         }
         let owner = owners.iter().next().unwrap();
-        if !active.contains(owner) {
-            return Vec::new();
-        }
         self.college_by_team
             .get(owner)
             .into_iter()
@@ -363,12 +324,8 @@ impl ObservationMatcher {
             .copied()
             .filter(|p| {
                 let row = &self.prepared[*p];
-                row.home_id == *owner
-                    && other_owners.contains(&row.away_id)
-                    && active_other.contains(&row.away_id)
-                    || row.away_id == *owner
-                        && other_owners.contains(&row.home_id)
-                        && active_other.contains(&row.home_id)
+                row.home_id == *owner && other_owners.contains(&row.away_id)
+                    || row.away_id == *owner && other_owners.contains(&row.home_id)
             })
             .collect()
     }
@@ -379,6 +336,16 @@ impl ObservationMatcher {
         now: i64,
         fresh_until: Option<i64>,
     ) -> Match {
+        if crate::identity::non_live_title(&observation.title) {
+            return rejected("unknown-teams", vec![]);
+        }
+        if observation
+            .league
+            .zip(observation.sport)
+            .is_some_and(|(l, s)| crate::identity::sport(l) != s)
+        {
+            return rejected("conflicting-scope", vec![]);
+        }
         if observation.league.is_some_and(is_motorsports_league) {
             return match_race(observation, &self.games, now, self.mode, fresh_until);
         }
@@ -395,8 +362,9 @@ impl ObservationMatcher {
         if observation.observed_at > now + 60_000 || is_stale && self.mode == MatchMode::Current {
             return rejected("stale-observation", vec![]);
         }
-        let first = normalized_name(&teams[0]);
-        let second = normalized_name(&teams[1]);
+        let [first, second] = teams
+            .each_ref()
+            .map(|team| crate::identity::participant_name(observation.league, team));
         if first.is_empty() || second.is_empty() || first == second {
             return rejected("not-a-matchup", vec![]);
         }
@@ -419,6 +387,9 @@ impl ObservationMatcher {
             if observation
                 .league
                 .is_none_or(|league| self.games[row.index].league == league)
+                && observation.sport.is_none_or(|sport| {
+                    sport == crate::identity::sport(self.games[row.index].league)
+                })
                 && other.contains(&second)
                 && !strict.contains(&p)
             {
@@ -426,19 +397,20 @@ impl ObservationMatcher {
             }
         }
         strict.sort_unstable_by_key(|p| self.prepared[*p].index);
-        let mut contextual = if observation.league.is_some_and(|league| {
-            matches!(
-                league,
-                League::Nfl | League::Nba | League::Wnba | League::Nhl | League::Mlb
-            )
-        }) {
-            Vec::new()
-        } else {
-            self.anchored(&first, &second)
-                .into_iter()
-                .chain(self.anchored(&second, &first))
-                .collect::<Vec<_>>()
-        };
+        let mut contextual = Vec::new();
+        let scope = observation
+            .league
+            .as_ref()
+            .map_or(self.leagues.as_slice(), std::slice::from_ref);
+        for &league in scope {
+            if observation
+                .sport
+                .is_none_or(|v| v == crate::identity::sport(league))
+            {
+                contextual.extend(self.anchored(league, &first, &second));
+                contextual.extend(self.anchored(league, &second, &first));
+            }
+        }
         contextual.sort_unstable_by_key(|p| self.prepared[*p].index);
         contextual.dedup();
         let mut possible = Vec::new();
@@ -449,6 +421,19 @@ impl ObservationMatcher {
             {
                 possible.push(&self.games[self.prepared[*p].index]);
             }
+        }
+        let count = possible.len();
+        let mut publication = crate::identity::Publication::from(observation);
+        publication.kickoff = None;
+        possible.retain(|game| {
+            crate::identity::compare_with_owners(
+                &crate::identity::EventIdentity::from_game(game),
+                &publication,
+                &self.live_owners,
+            ) != crate::identity::Comparison::Conflicting
+        });
+        if count > 0 && possible.is_empty() {
+            return rejected("conflicting-publication", vec![]);
         }
         let ids = possible.iter().map(|game| game.id.clone()).collect();
         let Some(kickoff) = observation.kickoff else {
@@ -485,6 +470,14 @@ impl ObservationMatcher {
                 ids,
             );
         }
+        if crate::identity::compare_with_owners(
+            &crate::identity::EventIdentity::from_game(dated[0]),
+            &observation.into(),
+            &self.live_owners,
+        ) == crate::identity::Comparison::Conflicting
+        {
+            return rejected("conflicting-publication", vec![]);
+        }
         finish(dated[0], is_stale)
     }
 }
@@ -500,9 +493,9 @@ fn finish(game: &Game, is_stale: bool) -> Match {
 pub fn match_observation(observation: &Observation, games: &[Game], now: i64) -> Match {
     ObservationMatcher::new(games, MatchMode::Current).match_observation(observation, now, None)
 }
-pub fn detail_candidate_game_ids(result: &Match) -> Vec<String> {
+pub fn detail_candidate_game_ids(result: &Match) -> &[String] {
     match result {
-        Match::Matched { game_id } => vec![game_id.clone()],
+        Match::Matched { game_id } => std::slice::from_ref(game_id),
         Match::Unmatched {
             reason,
             possible_game_ids,
@@ -511,92 +504,12 @@ pub fn detail_candidate_game_ids(result: &Match) -> Vec<String> {
             "unverified-kickoff" | "unverified-contextual-kickoff" | "unverified-race"
         ) =>
         {
-            possible_game_ids.clone()
+            possible_game_ids
         }
-        _ => Vec::new(),
+        _ => &[],
     }
 }
 
-fn clean_wrestling_title(title: &str) -> String {
-    let value: String = title
-        .nfkd()
-        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
-        .collect::<String>()
-        .to_lowercase();
-    let value = cached_regex!(r"\s+(?:watch\s+)?(?:live\s+stream|live)$")
-        .unwrap()
-        .replace(&value, "");
-    cached_regex!(r"[^a-z0-9]+")
-        .unwrap()
-        .replace_all(&value, " ")
-        .trim()
-        .to_string()
-}
-pub fn wrestling_promotion(title: &str) -> Option<League> {
-    crate::wrestling::league(&clean_wrestling_title(title))
-}
-pub fn wrestling_show_key(league: League, title: &str) -> Option<String> {
-    let value = clean_wrestling_title(title);
-    let strip = |prefix: &str| {
-        value
-            .strip_prefix(prefix)
-            .filter(|tail| tail.starts_with(|c: char| c.is_ascii_alphanumeric()))
-            .map(str::to_string)
-    };
-    match league {
-        League::Wwe => {
-            if cached_regex!(r"^(?:wwe )?(?:monday night )?raw$")
-                .unwrap()
-                .is_match(&value)
-            {
-                Some("raw".into())
-            } else if cached_regex!(r"^(?:wwe )?(?:friday night )?smackdown$")
-                .unwrap()
-                .is_match(&value)
-            {
-                Some("smackdown".into())
-            } else if cached_regex!(r"^(?:wwe )?nxt$").unwrap().is_match(&value) {
-                Some("nxt".into())
-            } else if cached_regex!(r"^(?:wwe )?nxt [a-z0-9]")
-                .unwrap()
-                .is_match(&value)
-            {
-                Some(value.strip_prefix("wwe ").unwrap_or(&value).to_string())
-            } else {
-                strip("wwe ")
-            }
-        }
-        League::Tna => {
-            if cached_regex!(r"^(?:tna )?impact(?: wrestling)?$")
-                .unwrap()
-                .is_match(&value)
-            {
-                Some("impact".into())
-            } else {
-                strip("impact wrestling ").or_else(|| {
-                    strip("tna ").map(|name| {
-                        name.strip_prefix("impact wrestling ")
-                            .unwrap_or(&name)
-                            .to_string()
-                    })
-                })
-            }
-        }
-        League::Aew => strip("aew ").or_else(|| strip("all elite wrestling ")),
-        League::Wrestling => (!value.is_empty()).then_some(value),
-        _ => None,
-    }
-}
-pub fn wrestling_event_key(league: League, title: &str, kickoff: i64) -> Option<String> {
-    let show = wrestling_show_key(league, title)?;
-    let day = feed_calendar_day(kickoff)?;
-    let date = chrono::DateTime::from_timestamp_millis(day * 86_400_000)?;
-    Some(format!(
-        "{}|{show}|{}",
-        league_name(league),
-        date.format("%Y-%m-%d")
-    ))
-}
 fn match_wrestling(
     observation: &Observation,
     games: &[Game],
@@ -666,119 +579,6 @@ fn match_wrestling(
     finish(dated[0], is_stale)
 }
 
-pub fn combat_card_title(value: &str) -> (String, Option<String>) {
-    let title = cached_regex!(r"(?i)\s+vs\s+live(?:\s+broadcast)?$")
-        .unwrap()
-        .replace(value.trim(), "");
-    let title = cached_regex!(r"(?i)\s+(?:watch\s+)?(?:live\s+stream|live)$")
-        .unwrap()
-        .replace(&title, "")
-        .to_string();
-    if !cached_regex!(r"(?i)^ufc\b").unwrap().is_match(&title) {
-        return (title, None);
-    }
-    let stage=cached_regex!(r"(?i)\s*(?:[:\-–—]\s*|\(\s*|\s+)((?:early\s+)?(?:prelims|preliminary\s+card)|main\s+card)\s*\)?$").unwrap();
-    if let Some(capture) = stage.captures(&title) {
-        let label = capture[1].to_lowercase();
-        let segment = if label.starts_with("early") {
-            "Early Prelims"
-        } else if label.starts_with("main") {
-            "Main Card"
-        } else {
-            "Prelims"
-        };
-        return (
-            title[..capture.get(0).unwrap().start()].trim().to_string(),
-            Some(segment.into()),
-        );
-    }
-    (title, None)
-}
-struct Fighters {
-    card: Option<String>,
-    rematch: Option<String>,
-    first: Vec<String>,
-    second: Vec<String>,
-}
-fn combat_fighters(value: &str) -> Option<Fighters> {
-    let (title, _) = combat_card_title(value);
-    let card_re =
-        cached_regex!(r"(?i)^(UFC\s+(?:Fight\s+Night|\d{1,4})|BKFC\s+\d{1,4})\s*[:\-]?\s+")
-            .unwrap();
-    let card = card_re.captures(&title);
-    let tail = card
-        .as_ref()
-        .map(|capture| &title[capture.get(0).unwrap().end()..])
-        .unwrap_or(&title);
-    let pair_re = cached_regex!(r"(?i)^(.+?)\s+vs?\.?\s+(.+?)(?:\s+(\d{1,2}))?$").unwrap();
-    let pair = pair_re.captures(tail)?;
-    let valid = cached_regex!(r"^[\p{L}\p{M}'’.-]+$").unwrap();
-    let mut first: Vec<_> = pair[1].split_whitespace().collect();
-    let second: Vec<_> = pair[2].split_whitespace().collect();
-    if first
-        .iter()
-        .chain(&second)
-        .any(|word| !valid.is_match(word))
-    {
-        return None;
-    }
-    if card
-        .as_ref()
-        .is_some_and(|capture| capture[1].to_uppercase().starts_with("BKFC"))
-    {
-        first = first.into_iter().rev().take(1).collect()
-    }
-    Some(Fighters {
-        card: card.as_ref().map(|capture| normalized_name(&capture[1])),
-        rematch: pair.get(3).map(|word| word.as_str().to_string()),
-        first: first.into_iter().map(normalized_name).collect(),
-        second: second.into_iter().map(normalized_name).collect(),
-    })
-}
-fn combat_titles_match(observed: &str, scheduled: &str) -> bool {
-    let (left_title, _) = combat_card_title(observed);
-    let (right_title, _) = combat_card_title(scheduled);
-    let left_name = normalized_name(&left_title);
-    let right_name = normalized_name(&right_title);
-    if left_name == right_name {
-        return true;
-    }
-    let contender =
-        cached_regex!(r"^danawhitescontenderseries(?:season(\d{1,3}))?(?:week(\d{1,3}))?$")
-            .unwrap();
-    if let (Some(left), Some(right)) = (
-        contender.captures(&left_name),
-        contender.captures(&right_name),
-    ) {
-        return (left.get(1).is_none()
-            || left.get(1).map(|x| x.as_str()) == right.get(1).map(|x| x.as_str()))
-            && (left.get(2).is_none()
-                || left.get(2).map(|x| x.as_str()) == right.get(2).map(|x| x.as_str()));
-    }
-    let abbrev = cached_regex!(r"(?i)^ufc\s+(\d{1,4})$").unwrap();
-    let number = cached_regex!(r"(?i)^ufc\s+(\d{1,4})\b").unwrap();
-    if let (Some(left), Some(right)) = (
-        abbrev.captures(&left_title),
-        number.captures(scheduled.trim()),
-    ) {
-        return left[1] == right[1];
-    }
-    let (Some(left), Some(right)) = (combat_fighters(observed), combat_fighters(scheduled)) else {
-        return false;
-    };
-    if left.card.is_some() && left.card != right.card
-        || left.rematch.is_some() && left.rematch != right.rematch
-    {
-        return false;
-    }
-    let same = |a: &Vec<String>, b: &Vec<String>| {
-        a.concat() == b.concat()
-            || a.len() == 1 && a.last() == b.last()
-            || b.len() == 1 && b.last() == a.last()
-    };
-    same(&left.first, &right.first) && same(&left.second, &right.second)
-        || same(&left.first, &right.second) && same(&left.second, &right.first)
-}
 fn match_combat(
     observation: &Observation,
     games: &[Game],
@@ -835,48 +635,6 @@ fn match_combat(
         );
     }
     finish(dated[0], is_stale)
-}
-fn race_session_in_title(title: &str, session: &str, league: League) -> bool {
-    let value = title.to_lowercase();
-    let sprint_qual = cached_regex!(r"sprint[\s-]*(?:qualifying|quali|q\b|shootout)")
-        .unwrap()
-        .is_match(&value);
-    match session {
-        "sprint-qualifying" => sprint_qual,
-        "sprint" => !sprint_qual && cached_regex!(r"\bsprint\b").unwrap().is_match(&value),
-        "qualifying" => {
-            !sprint_qual
-                && cached_regex!(r"\b(?:qualifying|quali)\b")
-                    .unwrap()
-                    .is_match(&value)
-        }
-        "practice" => {
-            cached_regex!(r"\b(?:free\s+)?practice\b")
-                .unwrap()
-                .is_match(&value)
-                && !cached_regex!(r"\bpractice\s*[1-4]\b|\bfp[1-4]\b")
-                    .unwrap()
-                    .is_match(&value)
-        }
-        session if session.starts_with("practice-") => {
-            if !cached_regex!(r"\b(?:free\s+)?practice\b|\bfp[1-4]\b")
-                .unwrap()
-                .is_match(&value)
-            {
-                return false;
-            }
-            let re = cached_regex!(r"\b(?:practice\s*|fp)([1-4])\b").unwrap();
-            re.captures(&value)
-                .map(|capture| session == format!("practice-{}", &capture[1]))
-                .unwrap_or(league == League::F1)
-        }
-        _ => {
-            !cached_regex!(r"\b(?:practice|qualifying|quali|sprint|fp[123])\b")
-                .unwrap()
-                .is_match(&value)
-                && (league != League::F1 || cached_regex!(r"\brace\b").unwrap().is_match(&value))
-        }
-    }
 }
 fn match_race(
     observation: &Observation,
@@ -986,7 +744,7 @@ pub enum UndatedEvidence {
     LiveClaim,
     RetainedLiveDetail,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceEventEvidence {
     pub undated: UndatedEvidence,
@@ -1025,7 +783,7 @@ impl SourceEventDecision {
         }
     }
 }
-pub fn source_coverage(source_id: &str) -> &'static [League] {
+fn listing_source(source_id: &str) -> Option<&'static ListingSource> {
     static REGISTRY: OnceLock<crate::registry::SourceRegistry> = OnceLock::new();
     REGISTRY
         .get_or_init(|| {
@@ -1035,21 +793,16 @@ pub fn source_coverage(source_id: &str) -> &'static [League] {
             .expect("committed registry")
         })
         .get(source_id)
+}
+pub fn source_coverage(source_id: &str) -> &'static [League] {
+    listing_source(source_id)
         .map(|source| source.leagues.as_slice())
         .unwrap_or(&[])
 }
 pub fn listing_event_evidence(source_id: &str) -> SourceEventEvidence {
-    static SOURCES: OnceLock<Vec<ListingSource>> = OnceLock::new();
-    let sources = SOURCES.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../../../lib/football/source-registry.json"
-        ))
-        .expect("committed registry")
-    });
     SourceEventEvidence {
-        undated: if sources
-            .iter()
-            .any(|source| source.id == source_id && source.undated_listing_evidence.is_some())
+        undated: if listing_source(source_id)
+            .is_some_and(|source| source.undated_listing_evidence.is_some())
         {
             UndatedEvidence::PublishedListing
         } else {
@@ -1061,7 +814,7 @@ pub fn listing_event_evidence(source_id: &str) -> SourceEventEvidence {
 pub struct SourceEventMatcher {
     preparation: Arc<GamePreparation>,
     mode: MatchMode,
-    prepared: HashMap<Vec<String>, ObservationMatcher>,
+    prepared: HashMap<Vec<League>, Arc<ObservationMatcher>>,
 }
 impl SourceEventMatcher {
     pub fn new(games: &[Game], mode: MatchMode) -> Self {
@@ -1074,15 +827,34 @@ impl SourceEventMatcher {
             prepared: HashMap::new(),
         }
     }
-    pub fn match_event(
+    fn schedule_match(
         &mut self,
         observation: &Observation,
-        evidence: &SourceEventEvidence,
         now: i64,
         fresh_until: Option<i64>,
-    ) -> SourceEventDecision {
+    ) -> Match {
+        let future = observation.observed_at > now + 60_000;
+        let expired = stale(observation, now, fresh_until);
+        let mut matches = self
+            .preparation
+            .matches
+            .lock()
+            .expect("schedule matches poisoned");
+        let cache = matches.entry(self.mode).or_default();
+        if let Some(entry) = cache.get_mut(&observation.id)
+            && entry.future == future
+            && entry.stale == expired
+        {
+            // Collection time affects schedule matching only through the two freshness checks above.
+            entry.observation.observed_at = observation.observed_at;
+            if entry.observation == *observation {
+                return entry.result.clone();
+            }
+        }
+        #[cfg(test)]
+        EVENT_MATCHES.set(EVENT_MATCHES.get() + 1);
         let declared = source_coverage(&observation.source_id);
-        let leagues = if !declared.is_empty() {
+        let mut leagues = if !declared.is_empty() {
             declared.to_vec()
         } else if let Some(league) = observation.league {
             vec![league]
@@ -1093,16 +865,128 @@ impl SourceEventMatcher {
                 .map(|game| game.league)
                 .collect()
         };
-        let mut key: Vec<_> = leagues
-            .iter()
-            .map(|league| league_name(*league).to_string())
-            .collect();
-        key.sort();
-        key.dedup();
-        let matcher = self.prepared.entry(key).or_insert_with(|| {
-            ObservationMatcher::with_preparation(&self.preparation, self.mode, Some(&leagues))
+        leagues.retain(|league| {
+            observation
+                .league
+                .is_none_or(|l| crate::identity::league_compatible(l, *league))
+                && observation
+                    .sport
+                    .is_none_or(|s| s == crate::identity::sport(*league))
         });
-        let mut result = matcher.match_observation(observation, now, fresh_until);
+        let result = if let Some(reference) = &observation.event_ref {
+            let mut resolved = Vec::new();
+            let mut possible = Vec::new();
+            let mut reason = "conflicting-game-id";
+            for index in self
+                .preparation
+                .references
+                .get(reference)
+                .into_iter()
+                .flatten()
+            {
+                let game = &self.preparation.games[*index];
+                if !leagues.contains(&game.league) {
+                    continue;
+                }
+                let expected = crate::identity::EventIdentity::from_game(game);
+                let publication = crate::identity::Publication::from(observation);
+                if expected.date_conflicts(&publication) {
+                    reason = "conflicting-date";
+                    continue;
+                }
+                let comparison = crate::identity::compare_with_owners(
+                    &expected,
+                    &publication,
+                    &self.preparation.owners,
+                );
+                if comparison == crate::identity::Comparison::Conflicting {
+                    reason = "conflicting-publication";
+                    continue;
+                }
+                if comparison == crate::identity::Comparison::Unknown
+                    && self.preparation.games.iter().any(|other| {
+                        if other.league != game.league {
+                            return false;
+                        }
+                        let mut evidence = publication.clone();
+                        evidence.event_ref = None;
+                        crate::identity::compare_with_owners(
+                            &crate::identity::EventIdentity::from_game(other),
+                            &evidence,
+                            &self.preparation.owners,
+                        ) == crate::identity::Comparison::Matches
+                    })
+                {
+                    reason = "conflicting-publication";
+                    continue;
+                }
+                if future || expired && self.mode == MatchMode::Current {
+                    reason = "stale-observation";
+                    continue;
+                }
+                if game.lifecycle == GameLifecycle::Final {
+                    reason = "finished-game";
+                    continue;
+                }
+                if observation.kickoff.is_none() {
+                    possible.push(game.id.clone());
+                    continue;
+                }
+                match finish(game, expired) {
+                    Match::Matched { .. } => resolved.push(game),
+                    Match::Unmatched { reason: r, .. } => {
+                        reason = if r == "finished-game" {
+                            "finished-game"
+                        } else {
+                            "stale-observation"
+                        }
+                    }
+                }
+            }
+            if resolved.len() == 1 {
+                matched(resolved[0])
+            } else if resolved.len() > 1 {
+                rejected(
+                    "ambiguous-matchup",
+                    resolved.iter().map(|g| g.id.clone()).collect(),
+                )
+            } else if !possible.is_empty() {
+                rejected("unverified-kickoff", possible)
+            } else {
+                rejected(reason, vec![])
+            }
+        } else {
+            leagues.sort_unstable();
+            leagues.dedup();
+            let matcher = self
+                .prepared
+                .entry(leagues)
+                .or_insert_with_key(|scope| self.preparation.index(self.mode, Some(scope)));
+            matcher.match_observation(observation, now, fresh_until)
+        };
+        if cache.len() < 10_000 || cache.contains_key(&observation.id) {
+            cache.insert(
+                observation.id.clone(),
+                CachedMatch {
+                    observation: observation.clone(),
+                    future,
+                    stale: expired,
+                    result: result.clone(),
+                },
+            );
+        }
+        result
+    }
+
+    pub fn match_event(
+        &mut self,
+        observation: &Observation,
+        evidence: &SourceEventEvidence,
+        now: i64,
+        fresh_until: Option<i64>,
+    ) -> SourceEventDecision {
+        // Provider evidence and live windows can change independently of the schedule.
+        let mut result = self.schedule_match(observation, now, fresh_until);
         let fresh = (now - observation.observed_at < 30 * 60_000
             || fresh_until.is_some_and(|until| now <= until))
             && observation.observed_at <= now + 60_000;
@@ -1110,39 +994,34 @@ impl SourceEventMatcher {
             reason,
             possible_game_ids,
         } = &result
+            && observation.kickoff.is_none()
+            && reason == "unverified-kickoff"
+            && possible_game_ids.len() == 1
+            && (matches!(evidence.undated, UndatedEvidence::RetainedLiveDetail) || fresh)
+            && let Some(game) = self
+                .preparation
+                .games
+                .iter()
+                .find(|game| game.id == possible_game_ids[0])
         {
-            if observation.kickoff.is_none()
-                && reason == "unverified-kickoff"
-                && possible_game_ids.len() == 1
-                && (matches!(evidence.undated, UndatedEvidence::RetainedLiveDetail) || fresh)
-            {
-                if let Some(game) = self
-                    .preparation
-                    .games
-                    .iter()
-                    .find(|game| game.id == possible_game_ids[0])
-                {
-                    let eligible = match evidence.undated {
-                        UndatedEvidence::PublishedListing => feed_eligible(game, now),
-                        UndatedEvidence::RetainedLiveDetail => {
-                            (game.lifecycle == GameLifecycle::Live || fresh)
-                                && feed_eligible(game, now)
-                        }
-                        UndatedEvidence::LiveClaim => {
-                            feed_eligible(game, now)
-                                && game
-                                    .kickoff()
-                                    .is_some_and(|date| (date - now).abs() <= 30 * 60_000)
-                        }
-                        UndatedEvidence::None => false,
-                    };
-                    if game.lifecycle != GameLifecycle::Final
-                        && observation.league == Some(game.league)
-                        && eligible
-                    {
-                        result = matched(game)
-                    }
+            let eligible = match evidence.undated {
+                UndatedEvidence::PublishedListing => feed_eligible(game, now),
+                UndatedEvidence::RetainedLiveDetail => {
+                    (game.lifecycle == GameLifecycle::Live || fresh) && feed_eligible(game, now)
                 }
+                UndatedEvidence::LiveClaim => {
+                    feed_eligible(game, now)
+                        && game
+                            .kickoff()
+                            .is_some_and(|date| (date - now).abs() <= 30 * 60_000)
+                }
+                UndatedEvidence::None => false,
+            };
+            if game.lifecycle != GameLifecycle::Final
+                && observation.league == Some(game.league)
+                && eligible
+            {
+                result = matched(game)
             }
         }
         if let Some(expected) = &evidence.external_game_id {
@@ -1184,27 +1063,32 @@ impl SourceEventMatcher {
     }
 }
 pub struct FinishedGameMatcher {
+    preparation: Arc<GamePreparation>,
     final_ids: HashSet<String>,
-    matcher: ObservationMatcher,
+    kickoffs: Vec<i64>,
+    matcher: OnceLock<Arc<ObservationMatcher>>,
 }
 impl FinishedGameMatcher {
     pub fn new(games: &[Game]) -> Self {
         Self::with_preparation(Arc::new(GamePreparation::new(games)))
     }
     pub fn with_preparation(preparation: Arc<GamePreparation>) -> Self {
+        let finals = preparation
+            .games
+            .iter()
+            .filter(|game| game.lifecycle == GameLifecycle::Final);
+        let mut kickoffs: Vec<_> = finals.clone().filter_map(Game::kickoff).collect();
+        kickoffs.sort_unstable();
         Self {
-            final_ids: preparation
-                .games
-                .iter()
-                .filter(|game| game.lifecycle == GameLifecycle::Final)
-                .map(|game| game.id.clone())
-                .collect(),
-            matcher: ObservationMatcher::with_preparation(
-                &preparation,
-                MatchMode::InventoryLive,
-                None,
-            ),
+            final_ids: finals.map(|game| game.id.clone()).collect(),
+            preparation,
+            kickoffs,
+            matcher: OnceLock::new(),
         }
+    }
+    fn matcher(&self) -> &ObservationMatcher {
+        self.matcher
+            .get_or_init(|| self.preparation.index(MatchMode::InventoryLive, None))
     }
     pub fn finished_game_id(
         &self,
@@ -1212,12 +1096,52 @@ impl FinishedGameMatcher {
         now: i64,
         expected: Option<&str>,
     ) -> Option<String> {
-        if self.final_ids.is_empty() || observation.kickoff.is_none() {
+        let kickoff = observation.kickoff?;
+        if self.final_ids.is_empty() {
+            return None;
+        }
+        if let Some(reference) = &observation.event_ref {
+            let ids: Vec<_> = self
+                .preparation
+                .references
+                .get(reference)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| {
+                    let game = &self.preparation.games[*i];
+                    let coverage = source_coverage(&observation.source_id);
+                    if !coverage.is_empty() && !coverage.contains(&game.league)
+                        || !self.final_ids.contains(&game.id)
+                        || expected.is_some_and(|id| id != game.id)
+                    {
+                        return None;
+                    }
+                    let publication = crate::identity::Publication::from(observation);
+                    (crate::identity::compare_with_owners(
+                        &crate::identity::EventIdentity::from_game(game),
+                        &publication,
+                        &self.preparation.owners,
+                    ) != crate::identity::Comparison::Conflicting)
+                        .then_some(game.id.clone())
+                })
+                .collect();
+            return (ids.len() == 1).then(|| ids[0].clone());
+        }
+        // UFC card segments have the widest matching window. Provider references are checked above.
+        const MAX_SKEW: i64 = 4 * 60 * 60_000;
+        let first = self
+            .kickoffs
+            .partition_point(|time| *time < kickoff.saturating_sub(MAX_SKEW));
+        if self
+            .kickoffs
+            .get(first)
+            .is_none_or(|time| *time > kickoff.saturating_add(MAX_SKEW))
+        {
             return None;
         }
         let mut observation = observation.clone();
         observation.observed_at = now;
-        let result = self.matcher.match_observation(&observation, now, None);
+        let result = self.matcher().match_observation(&observation, now, None);
         match result {
             Match::Unmatched {
                 reason,
@@ -1257,7 +1181,7 @@ impl FinishedGameMatcher {
             return None;
         }
         let result = self
-            .matcher
+            .matcher()
             .match_observation(observation, observation.observed_at, None);
         match result {
             Match::Unmatched {

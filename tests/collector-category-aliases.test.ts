@@ -5,7 +5,7 @@ import type { ListingSource } from '../lib/football/shared.ts';
 
 const at = Date.parse('2026-10-12T14:00:00Z');
 const kickoff = Date.parse('2026-10-13T23:00:00Z');
-const sources = ['streamed', 'sportsupa', 'livesportpro', 'sportsbite'].map(id => {
+const sources = ['livesportpro', 'sportsbite'].map(id => {
   const source = SOURCES.find(row => row.id === id);
   assert.ok(source, id);
   return source;

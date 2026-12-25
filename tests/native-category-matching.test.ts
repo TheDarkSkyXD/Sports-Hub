@@ -6,7 +6,7 @@ import type { Game, League, Observation } from '../lib/football/shared.ts';
 
 const at=Date.parse('2026-10-08T21:10:00Z');
 const kickoff=at+60*60_000;
-const sourceIds=['streamed','livesportpro','sportsbite','sportsfeed24'] as const;
+const sourceIds=['livesportpro','sportsbite','sportsfeed24'] as const;
 type SourceId=typeof sourceIds[number];
 type Event={category:string;title:string;teams?:readonly [string,string]};
 const team=(name:string)=>({name,short:name,abbreviation:name,color:'112233',score:'0'});

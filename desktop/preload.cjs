@@ -1,5 +1,16 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('sundaySettingsHost',Object.freeze({
+  publish:value=>ipcRenderer.invoke('sunday-settings:publish',value),
+  reply:value=>ipcRenderer.invoke('sunday-settings:reply',value),
+  subscribe:listener=>{
+    if(typeof listener!=='function')return ()=>{};
+    const wrapped=(_event,value)=>listener(value);
+    ipcRenderer.on('sunday-settings:action',wrapped);
+    return()=>ipcRenderer.removeListener('sunday-settings:action',wrapped);
+  },
+}));
+
 contextBridge.exposeInMainWorld('sundayPlayer',Object.freeze({
   mount:value=>ipcRenderer.invoke('sunday-player:mount',value),
   update:value=>ipcRenderer.invoke('sunday-player:update',value),

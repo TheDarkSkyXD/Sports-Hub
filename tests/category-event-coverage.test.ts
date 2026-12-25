@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { allowedDiscoveryUrl, createFixtureCollector, parseListings, SOURCES } from '../lib/football/adapters/sources.ts';
-import { parseScoreboard } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import { createSourceEventMatcher } from '../lib/football/domain/matching.ts';
 import { GameSchema } from '../lib/football/shared.ts';
 
@@ -16,7 +16,7 @@ function source(id: string) {
 test('published Contender Series spellings retain UFC classification', () => {
   for (const title of ["Dana White's Contender Series", 'Dana Whites Contender Series', 'Dana White’s Contender Series']) {
     const body = JSON.stringify([{ id: 'dwcs-week-10', title, category: 'fight', date: kickoff, teams: null, sources: [] }]);
-    assert.deepEqual(parseListings(source('streamed'), body, at).observations.map(row => row.league), ['ufc'], title);
+    assert.deepEqual(parseListings(source('livesportpro'), body, at).observations.map(row => row.league), ['ufc'], title);
     const games = parseScoreboard({ events: [{ id: '600060741', name: title, date: new Date(kickoff).toISOString() }] }, 'ufc');
     assert.deepEqual(games.map(game => game.id), ['ufc-600060741'], title);
   }

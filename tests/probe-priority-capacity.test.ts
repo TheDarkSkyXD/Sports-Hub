@@ -19,7 +19,7 @@ const makeGame=(index:number,kickoff:number,live=false):Game=>({
 for(const priority of ['requested','near','live'] as const)test(`a late ${priority} first feed crosses real observer waiters`,async()=>{
   let now=at,showTarget=false;
   const background=Array.from({length:12},(_,index)=>makeGame(index,at+6*60*60_000));
-  const target=makeGame(99,priority==='near'?at+10*60_000:at+6*60*60_000,priority==='live');
+  const target=makeGame(99,priority==='near'?at+40*60_000:at+6*60*60_000,priority==='live');
   const games=[...background,target];
   const observations:Observation[]=games.map(game=>({id:`listing-${game.id}`,sourceId:'fixture',
     url:`https://fixture.example/event/${game.id}`,title:game.name,league:'nfl',
@@ -62,6 +62,15 @@ for(const priority of ['requested','near','live'] as const)test(`a late ${priori
       await new Promise<void>(resolve=>setImmediate(resolve));
     }
     if(priority==='requested')assert.deepEqual(await coordinator.command({kind:'check-sources',gameIds:[target.id],retry:false}),{kind:'ok'});
+    if(priority==='live'||priority==='near'){
+      for(let turn=0;calls.length<4&&turn<100;turn++)await new Promise<void>(resolve=>setImmediate(resolve));
+      assert.deepEqual(calls.slice(0,3),[background[0].id,background[1].id,target.id]);
+      assert.equal(held[0].signal.aborted,false,'The reserved background attempt must keep its turn');
+      assert.equal(held[1].signal.aborted,true,'The newer background borrower must yield for the first feed');
+      assert.deepEqual(calls.slice(2,4),[target.id,background[1].id],'The cancelled borrower must resume after verification');
+      assert.ok(held.some(job=>job.id===background[1].id&&!job.signal.aborted));
+      return;
+    }
     assert.equal(held.every(job=>!job.signal.aborted),true);
     held[0].release();
     for(let index=0;calls.length<3&&index<100;index++)await new Promise<void>(resolve=>setImmediate(resolve));

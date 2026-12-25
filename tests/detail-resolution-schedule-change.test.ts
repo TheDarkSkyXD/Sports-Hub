@@ -7,7 +7,7 @@ import type {Game,Observation} from '../lib/football/shared.ts';
 
 for(const change of ['quarter','kickoff'] as const)test(`a ${change} update during detail resolution keeps collection freshness and current game ownership`,async()=>{
   const at=Date.parse('2026-10-17T18:00:00Z');
-  let clock=at+29*60_000+59_000;
+  let clock=at+59_000;
   let game:Game={id:'100',league:'nfl',name:'Away at Home',date:new Date(at).toISOString(),status:'in',lifecycle:'live',detail:'Q1',redzone:false,partitions:['nfl'],
     home:{name:'Home',short:'Home',abbreviation:'H',color:'112233',score:null},away:{name:'Away',short:'Away',abbreviation:'A',color:'332211',score:null}};
   const observation:Observation={id:'listing',sourceId:'fixture',url:'https://fixture.example/detail',title:game.name,
@@ -29,7 +29,7 @@ for(const change of ['quarter','kickoff'] as const)test(`a ${change} update duri
   const drain=async()=>{for(let turn=0;turn<60;turn++)await new Promise<void>(resolve=>setImmediate(resolve));};
   try{
     await coordinator.refresh(true);await drain();assert.equal(detailReads,1,'The original resolution must be waiting on its detail read');
-    clock=at+30*60_000+52_000;
+    clock=at+112_000;
     game=change==='quarter'?{...game,detail:'Q2'}:{...game,date:new Date(at+24*60*60_000).toISOString()};
     await coordinator.refresh(true);await drain();
     assert.equal(store.partition('nfl')?.games[0].detail,game.detail);

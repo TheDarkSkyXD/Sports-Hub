@@ -94,6 +94,67 @@ test('only the originally selected root frame owns StreamEast media and navigati
   assert.equal(belongsToSelectedStreameastPlayer(sibling, current), false);
 });
 
+test('a server page that hosts its own player owns only main-frame media', () => {
+  const url = 'https://v2.streameast.ga/cfb/texas-longhorns-vs-lsu-tigers/1';
+  const main: { url: string; parent: null; framesInSubtree: object[] } = { url, parent: null, framesInSubtree: [] };
+  const ad = { parent: main, url: 'https://ad.example/frame' };
+  main.framesInSubtree = [main, ad];
+  const current = { url, window: { webContents: { mainFrame: main } }, selection: { playerUrl: url, playerFrame: main } };
+  assert.equal(belongsToSelectedStreameastPlayer(main, current), true);
+  assert.equal(belongsToSelectedStreameastPlayer(ad, current), false);
+  main.url = 'https://v2.streameast.ga/';
+  assert.equal(belongsToSelectedStreameastPlayer(main, current), false);
+});
+
+test('a selected inline StreamEast page hands itself to the isolated player even when overlays hide its video', () => {
+  const { selectedInlinePlayer } = require('../desktop/sportsurge-observer.cjs');
+  const url = 'https://v2.streameast.ga/nhl/san-jose-sharks-vs-utah-mammoth-1/2';
+  const main = { url };
+  const current = { window: { webContents: { mainFrame: main } }, selection: { playerUrl: url, playerFrame: main } };
+  assert.deepEqual(selectedInlinePlayer(current), { url, referer: url });
+  assert.equal(selectedInlinePlayer({ ...current, selection: { playerUrl: url, playerFrame: { url } } }), null);
+  assert.equal(selectedInlinePlayer({ ...current, selection: { playerUrl: 'https://dlive.sx/stream/stream-44.php', playerFrame: main } }), null);
+  main.url = 'https://v2.streameast.ga/';
+  assert.equal(selectedInlinePlayer(current), null);
+  assert.equal(selectedInlinePlayer({ window: current.window }), null);
+});
+
+test('only exact StreamEast server pages are native player documents', () => {
+  const { playerDocument } = require('../desktop/player-document.cjs');
+  const server = 'https://v2.streameast.ga/cfb/texas-longhorns-vs-lsu-tigers/1';
+  assert.equal(playerDocument(server)?.href, server);
+  for (const value of [
+    'https://v2.streameast.ga/cfb/texas-longhorns-vs-lsu-tigers/', 'https://v2.streameast.ga/cfb/texas-longhorns-vs-lsu-tigers/0',
+    `${server}?autoplay=1`, `${server}#player`, server.replace('https:', 'http:'), server.replace('v2.streameast.ga', 'v2.streameast.ga:8443'),
+    server.replace('v2.streameast.ga', 'other.example'), 'https://v2.streameast.ga/cfb/a/b/1',
+  ]) assert.equal(playerDocument(value), null, value);
+});
+
+test('a StreamEast player may pass only through its own sign-in handoff back to the same page', () => {
+  const { playerHandoff } = require('../desktop/player-document.cjs');
+  const player = 'https://v2.streameast.ga/cfb/baylor-bears-vs-byu-cougars/1';
+  const path = encodeURIComponent('/cfb/baylor-bears-vs-byu-cougars/1');
+  assert.equal(playerHandoff(`https://auth.streamea.st/SsoHandoff.php?h=v2.streameast.ga&p=${path}`, player), true);
+  assert.equal(playerHandoff(`https://v2.streameast.ga/connect.php?redirect=${path}`, player), true);
+  for (const value of [
+    `https://auth.streamea.st/SsoHandoff.php?h=evil.example&p=${path}`,
+    `https://auth.streamea.st/SsoHandoff.php?h=v2.streameast.ga&p=${encodeURIComponent('/nfl/other/1')}`,
+    `https://auth.streamea.st/SsoHandoff.php?h=v2.streameast.ga&p=${path}&x=1`,
+    `https://v2.streameast.ga/connect.php?redirect=${encodeURIComponent('https://evil.example/')}`,
+    `https://v2.streameast.ga/connect.php?redirect=${path}#x`,
+    `https://other.example/connect.php?redirect=${path}`,
+    'https://auth.streamea.st/login/',
+  ]) assert.equal(playerHandoff(value, player), false, value);
+  assert.equal(playerHandoff(`https://v2.streameast.ga/connect.php?redirect=${path}`, 'https://embedcenter.st/embed/ch3.php'), false);
+});
+
+test('only StreamEast server pages are laid out at desktop width inside a small player view', () => {
+  const { needsDesktopViewport } = require('../desktop/player-document.cjs');
+  assert.equal(needsDesktopViewport('https://v2.streameast.ga/nhl/san-jose-sharks-vs-utah-mammoth-1/1'), true);
+  for (const value of ['https://embedcenter.st/embed/ch3.php', 'https://trend8.st/event/m-a-vs-b-1115', 'https://v2.streameast.ga/', 'not a url'])
+    assert.equal(needsDesktopViewport(value), false, value);
+});
+
 test('an aborted selected server request never starts a browser observation', async () => {
   const oldOrigin = process.env.SUNDAY_ROOM_SPORTSURGE_OBSERVER_ORIGIN;
   const oldToken = process.env.SUNDAY_ROOM_CONTROL_TOKEN;

@@ -14,6 +14,7 @@ import { stageNativeArtifact } from './native-artifact-fixture.ts';
 const prepare = fileURLToPath(new URL('../scripts/prepare-desktop.mjs', import.meta.url));
 const run = promisify(execFile);
 const nativePackage = 'node_modules/@img/sharp-win32-x64';
+const decoder = 'node_modules/ffmpeg-static/' + (process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 
 async function fixture(t: TestContext): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'sunday-room-prepare-'));
@@ -35,6 +36,9 @@ async function fixture(t: TestContext): Promise<string> {
     '.next/standalone/lib/game-timing.ts': '',
     'public/favicon.svg': 'icon',
     'node_modules/hls.js/dist/hls.worker.js': 'self.onmessage = () => postMessage("matched worker");',
+    [decoder]: 'local decoder',
+    [decoder + '.LICENSE']: 'decoder license',
+    [decoder + '.README']: 'decoder build information',
     'node_modules/cheerio/index.js': '',
     'node_modules/zod/index.js': '',
     'node_modules/sharp/index.js': '',
@@ -75,6 +79,15 @@ test('desktop preparation includes Sharp native DLLs and skips uninstalled platf
     'vips C++ runtime');
   assert.equal(await readFile(path.join(root, '.next/standalone/node_modules/detect-libc/index.js'), 'utf8'),
     'required runtime');
+});
+
+test('the standalone Rust verifier has the platform decoder and its distribution notices', async t => {
+  const root = await fixture(t);
+  await run(process.execPath, [prepare], { cwd: root, windowsHide: true });
+  for (const suffix of ['', '.LICENSE', '.README']) {
+    assert.deepEqual(await readFile(path.join(root, '.next/standalone', decoder + suffix)),
+      await readFile(path.join(root, decoder + suffix)));
+  }
 });
 
 test('desktop preparation generates and packages the installed HLS worker bytes', async t => {

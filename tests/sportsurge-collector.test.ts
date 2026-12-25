@@ -5,7 +5,8 @@ import test from 'node:test';
 
 const require=createRequire(import.meta.url);
 
-test('a 403 challenge stays blocked and a 429 cools down even if the checkpoint fails',async()=>{
+test('a 403 challenge stays blocked and a 429 cools down even if the checkpoint fails',async context=>{
+  context.mock.timers.enable({apis:['Date'],now:1_791_493_800_000});
   const Module=require('node:module');
   const original=Module._load;
   let failure='';
@@ -48,13 +49,17 @@ test('a 403 challenge stays blocked and a 429 cools down even if the checkpoint 
   let createSportsurgeCollector;
   try {({createSportsurgeCollector}=require('../desktop/sportsurge-collector.cjs'));}
   finally {Module._load=original;}
-  const collector=createSportsurgeCollector({origin:'http://127.0.0.1:1',controlToken:'unused',readyTimeoutMs:20});
+  const options = {
+    origin:'http://127.0.0.1:1', controlToken:'unused', readyTimeoutMs:20,
+    createProxy:()=>({start:async()=>{},stop(){}}),
+  };
+  const collector=createSportsurgeCollector(options);
   try {await collector.requestSweep();}
   finally {collector.stop();}
   assert.equal(failure,'blocked');
   status=429;
   title='Rate limited';
-  const limited=createSportsurgeCollector({origin:'http://127.0.0.1:1',controlToken:'unused',readyTimeoutMs:20});
+  const limited=createSportsurgeCollector(options);
   try {
     await limited.requestSweep();
     assert.equal(failure,'rate-limited');

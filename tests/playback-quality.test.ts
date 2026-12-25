@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseDefaultLevel, parseQualityPreference } from '../lib/playback-quality.ts';
+import { chooseDefaultLevel, chooseVerificationLevel, parseQualityPreference } from '../lib/playback-quality.ts';
 
 const levels = [
   { index: 0, height: 1080, bitrate: 4_000_000 },
@@ -49,4 +49,19 @@ test('same-height variants prefer valid higher bitrate, then original index', ()
   ];
   assert.equal(chooseDefaultLevel({ preference: '720', levels: tied }), 2);
   assert.equal(chooseDefaultLevel({ preference: 'best', levels: tied }), 0);
+});
+
+test('verification uses the lightest rendition while room defaults keep their chosen quality', () => {
+  assert.equal(chooseVerificationLevel(levels), 1);
+  assert.equal(chooseDefaultLevel({ preference: 'best', levels }), 0);
+  assert.equal(chooseVerificationLevel([
+    { index: 7, height: 360, bitrate: 900_000 },
+    { index: 4, height: 240, bitrate: 1_200_000 },
+    { index: 3, height: 240, bitrate: 350_000 },
+  ]), 3);
+  assert.equal(chooseVerificationLevel([
+    { index: 2, height: 0, bitrate: 2_000_000 },
+    { index: 1, height: NaN, bitrate: 400_000 },
+  ]), 1);
+  assert.equal(chooseVerificationLevel([{ index: 0, height: 0, bitrate: 0 }]), -1);
 });

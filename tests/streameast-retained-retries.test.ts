@@ -10,14 +10,16 @@ import type { Game, StreameastCatalog } from '../lib/football/shared.ts';
 
 const at = Date.parse('2026-10-07T20:00:00Z');
 const minute = 60_000;
+// Provider identity comes from streameast-asu-texas-tech-publication-20261017.json; retry times remain synthetic.
 const game: Game = {
-  id: 'ncaaf-46296', league: 'ncaaf', name: 'New Mexico State Aggies at FIU Panthers',
+  id: 'ncaaf-401856828', eventRef: { provider: 'espn', league: 'ncaaf', id: '401856828' },
+  league: 'ncaaf', name: 'Arizona State Sun Devils at Texas Tech Red Raiders',
   date: new Date(at - 20 * minute).toISOString(), status: 'in', lifecycle: 'live', detail: 'Q1',
   redzone: false, partitions: ['fbs'],
-  away: { id: 'espn:ncaaf:166', name: 'New Mexico State Aggies', short: 'Aggies', abbreviation: 'NMSU', color: '112233', score: '0' },
-  home: { id: 'espn:ncaaf:2229', name: 'FIU Panthers', short: 'Panthers', abbreviation: 'FIU', color: '112233', score: '0' },
+  away: { id: 'espn:ncaaf:9', name: 'Arizona State Sun Devils', short: 'Arizona St', abbreviation: 'ASU', color: '112233', score: '0' },
+  home: { id: 'espn:ncaaf:2641', name: 'Texas Tech Red Raiders', short: 'Texas Tech', abbreviation: 'TTU', color: '112233', score: '0' },
 };
-const eventUrl = 'https://v2.streameast.ga/cfb/new-mexico-state-aggies-vs-fiu-panthers/';
+const eventUrl = 'https://v2.streameast.ga/cfb/arizona-state-sun-devils-vs-texas-tech-red-raiders/';
 
 function catalog(startedAt: number, detail: StreameastCatalog['events'][number]['detail'],
   options: { title?: string; gameId?: string; categoryAt?: number; state?: 'collecting' | 'complete' } = {}): StreameastCatalog {
@@ -29,8 +31,8 @@ function catalog(startedAt: number, detail: StreameastCatalog['events'][number][
     sequence: 0, startedAt,
     state: options.state === 'complete' ? { kind: 'complete', at: startedAt } : { kind: 'collecting' },
     categories: { nfl: { kind: 'collected', at: startedAt }, ncaaf: { kind: 'collected', at: options.categoryAt ?? startedAt } },
-    events: [{ id: 'ncaaf:46296', url: eventUrl, league: 'ncaaf', title: options.title ?? game.name,
-      teams: [game.away.name, game.home.name], kickoff: Date.parse(game.date!), espnEventId: options.gameId ?? '46296',
+    events: [{ id: 'ncaaf:46996', url: eventUrl, league: 'ncaaf', title: options.title ?? game.name,
+      teams: [game.away.name, game.home.name], kickoff: Date.parse(game.date!), espnEventId: options.gameId ?? '401856828',
       detail }], rejectedGames: [],
   };
 }
@@ -130,7 +132,7 @@ test('a fresh matched board keeps older published StreamEast servers retryable a
     assert.ok(run.pending.has('2'));
     run.pending.get('2')?.({ kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4} });
     await drain();
-    assert.equal((await run.candidates()).find(row => row.id === 'streameast-server:ncaaf:46296:2')?.availability.kind, 'playable');
+    assert.equal((await run.candidates()).find(row => row.id === 'streameast-server:ncaaf:46996:2')?.availability.kind, 'playable');
   } finally { await run.stop(); }
 });
 
@@ -156,7 +158,7 @@ for (const currentDetail of [collected(at + 31 * minute, []), collected(at + 31 
       await run.advance(31);
       await run.publish(catalog(at + 31 * minute, currentDetail));
       assert.deepEqual((await run.candidates()).map(row => row.id),
-        currentDetail.kind === 'collected' && currentDetail.servers.length ? ['streameast-server:ncaaf:46296:1'] : []);
+        currentDetail.kind === 'collected' && currentDetail.servers.length ? ['streameast-server:ncaaf:46996:1'] : []);
     } finally { await run.stop(); }
   });
 
@@ -249,13 +251,13 @@ test('a later run reusing older detail cannot outrank a newer collected-empty de
     await run.advance(30);
     run.clockWithoutProjection(35);
     await run.publish({...catalog(at + 35 * minute, collected(at + 35 * minute, [])),runId:'22222222-2222-4222-8222-222222222222'});
-    run.clockWithoutProjection(36);
-    const collecting = {...catalog(at + 36 * minute, { kind: 'pending' }),runId:'33333333-3333-4333-8333-333333333333'};
+    run.clockWithoutProjection(35.5);
+    const collecting = {...catalog(at + 35 * minute + 30_000, { kind: 'pending' }),runId:'33333333-3333-4333-8333-333333333333'};
     const ack = await run.coordinator.command({ kind: 'streameast-catalog', catalog: collecting });
     assert.equal(ack.kind, 'catalog-ack');
     if(ack.kind==='catalog-ack')assert.deepEqual(ack.reuseDetails?.events.map(event=>event.detail),
       [{kind:'collected',at:at+35*minute,servers:[],retainedFromRunId:'22222222-2222-4222-8222-222222222222'}]);
-    await run.publish({ ...collecting, sequence: 1, state: { kind: 'complete', at: at + 36 * minute },
+    await run.publish({ ...collecting, sequence: 1, state: { kind: 'complete', at: at + 35 * minute + 30_000 },
       events: [{ ...collecting.events[0], detail: { ...collected(at), retainedFromRunId: '11111111-1111-4111-8111-111111111111' } }] });
     assert.equal((await run.candidates()).filter(row => row.availability.kind === 'playable').length, 0);
     await run.advance(61);

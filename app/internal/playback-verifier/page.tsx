@@ -17,7 +17,7 @@ const VerificationPlayer=memo(function VerificationPlayer({assignment,onResult}:
     onPlayingChange={()=>{}} onAudibleChange={()=>{}} onVolumeChange={()=>{}}
     onDecoded={(_url,proof,timings)=>onResult(assignment.id,{kind:'playable',proof,...(timings?{timings}:{})})}
     onDeferred={(_url,reason,details)=>onResult(assignment.id,{kind:'deferred',reason,
-      retryAfterMs:details?.retryAfterMs??(reason==='capacity'?2000:30000),...(details?.phase?{phase:details.phase}:{})})}
+      retryAfterMs:details?.retryAfterMs??(reason==='capacity'?2000:30000),...(details?.phase?{phase:details.phase}:{}),...(details?.timings?{timings:details.timings}:{})})}
     onFatal={(_url,reason,phase)=>onResult(assignment.id,{kind:'unavailable',reason:reason??'playback',phase:phase??'decode'})}
     onEnded={()=>onResult(assignment.id,{kind:'unavailable',reason:'no-feed'})}/>;
 });

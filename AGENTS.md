@@ -7,6 +7,9 @@ I wanted to share some of my preferences here so we can be more aligned as we wo
 - Typesafety is useful, take advantage of it.
 - Don't be scared to propose bold ideas if they can meaningfully benefit our work.
 - Be careful with destructive actions that are not explicitly requested by the user.
+- When an external source or integration stops working, find out where it moved and report it. Do not remove it unless the user decides to.
+- Take game identity, teams, and start times from the schedule. Use provider metadata to match feeds to those games.
+- Prepare time-sensitive results before users ask for them. Limit scarce resources separately so waiting for one does not block unrelated work.
 - Tests are good! Endless smoke tests, "regression tests" for feature deletions, etc, Much less good. Tests should be focused, not slop.
 - When making technical decisions, do not give much weight to development cost. Instead, prefer quality, simplicity, robustness, scalability, and long term maintainability.
 

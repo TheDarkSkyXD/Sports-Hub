@@ -29,25 +29,38 @@ mod cached_pattern_tests {
 
 pub mod browser;
 mod combat;
+mod dash;
 pub mod detail_html;
 pub mod detail_json;
+mod embed_catalog;
 pub mod error;
 pub mod event_policy;
+pub mod hls;
 pub mod html;
 pub mod http;
+pub mod identity;
 pub mod listing_html;
 pub mod listing_json;
+mod livesportpro;
 pub mod pipeline;
 pub mod pipeline_api;
 mod pipeline_matcher_api;
 mod pipeline_schedule_api;
+pub mod pixel;
+pub mod playback;
+mod playback_catalog;
 mod published;
 pub mod registry;
 pub mod resolver;
+mod source_api;
+mod source_runner;
+mod swac;
 pub mod sweep;
 pub mod time;
 pub mod types;
+pub mod video_screen;
 pub mod wrestling;
+mod wrestling_posts;
 
 use napi_derive::napi;
 use parking_lot::Mutex;
@@ -84,16 +97,10 @@ pub struct CatalogSnapshot {
     pub at: i64,
 }
 
-pub struct SportsfeedEvent {
-    pub team_a: String,
-    pub team_b: String,
-    pub at: i64,
-}
-
 pub struct CollectorState {
     pub registry: Arc<SourceRegistry>,
     pub catalogs: HashMap<String, CatalogSnapshot>,
-    pub sportsfeed_events: HashMap<String, SportsfeedEvent>,
+    pub(crate) events: HashMap<String, http::CachedEvents>,
     pub inflight: HashMap<u32, CancellationToken>,
     pub next_request_id: u32,
     pub resolvers: HashMap<u32, resolver::Resolver>,
@@ -108,6 +115,20 @@ fn parse_json<T: DeserializeOwned>(value: &str) -> napi::Result<T> {
 
 fn json_string<T: Serialize>(value: &T) -> napi::Result<String> {
     serde_json::to_string(value).map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
+fn listing_result(
+    source: &types::ListingSource,
+    body: &str,
+    at: i64,
+    registry: &SourceRegistry,
+) -> types::ListingResult {
+    listing_json::parse_json(source, body, at)
+        .or_else(|| listing_html::parse_html(source, body, at, registry))
+        .unwrap_or(types::ListingResult {
+            observations: Vec::new(),
+            outcome: types::ListingOutcome::Unsupported,
+        })
 }
 
 fn epoch_ms(value: f64) -> napi::Result<i64> {
@@ -155,6 +176,86 @@ enum ResolverReadResult {
     ReadFailed { error: resolver::ResolveFailure },
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogListing {
+    #[serde(flatten)]
+    listing: types::ListingResult,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    changed_details: Vec<String>,
+}
+
+fn missing_reason(row: &types::Observation, body: &str) -> types::MissingPlayerReason {
+    detail_json::missing_json_reason(row, body)
+        .or_else(|| detail_html::missing_html_reason(row, body))
+        .unwrap_or(types::MissingPlayerReason::NoCompatibleMedia)
+}
+
+fn collect_listings(
+    state: &Arc<Mutex<CollectorState>>,
+    sources: &[types::ListingSource],
+    body: &str,
+    at: i64,
+) -> Result<Vec<CatalogListing>, &'static str> {
+    let Some(first) = sources.first() else {
+        return Err("Empty listing batch");
+    };
+    if sources
+        .iter()
+        .any(|source| source.url != first.url || source.family != first.family)
+    {
+        return Err("Incompatible listing sources");
+    }
+    if let [source] = sources
+        && embed_catalog::endpoint(&source.id) == Some(source.url.as_str())
+    {
+        let (listing, changed_details) = http::collect_embed_listing(state, &source.id, body, at);
+        return Ok(vec![CatalogListing {
+            listing,
+            changed_details,
+        }]);
+    }
+    let registry = state.lock().registry.clone();
+    let results = match first.family.as_str() {
+        "linked-cards" => published::linked_card_batch(sources, body, at),
+        "tvapp" => listing_json::tvapp_batch(sources, body, at),
+        _ if sources.len() > 1
+            && (matches!(first.family.as_str(), "ppv" | "motorsports")
+                || first.url.starts_with("https://methstreams.st/")
+                    && sources.iter().all(|s| s.leagues == first.leagues)) =>
+        {
+            let template = listing_result(first, body, at, &registry);
+            sources
+                .iter()
+                .map(|source| {
+                    let mut result = template.clone();
+                    for row in &mut result.observations {
+                        row.id.replace_range(..first.id.len(), &source.id);
+                        row.source_id.clone_from(&source.id);
+                    }
+                    result
+                })
+                .collect()
+        }
+        _ => sources
+            .iter()
+            .map(|source| listing_result(source, body, at, &registry))
+            .collect(),
+    };
+    let listings: Vec<_> = sources
+        .iter()
+        .zip(results)
+        .map(|(source, listing)| {
+            let changed_details = http::remember_listing(state, &source.id, body, &listing);
+            CatalogListing {
+                listing,
+                changed_details,
+            }
+        })
+        .collect();
+    Ok(listings)
+}
+
 #[napi]
 pub struct Collector {
     state: Arc<Mutex<CollectorState>>,
@@ -180,7 +281,7 @@ impl Collector {
             state: Arc::new(Mutex::new(CollectorState {
                 registry: Arc::new(registry),
                 catalogs: HashMap::new(),
-                sportsfeed_events: HashMap::new(),
+                events: HashMap::new(),
                 inflight: HashMap::new(),
                 next_request_id: 1,
                 resolvers: HashMap::new(),
@@ -271,6 +372,19 @@ impl Collector {
     }
 
     #[napi]
+    pub fn parse_listing_batch(
+        &self,
+        sources_json: String,
+        body: String,
+        now: f64,
+    ) -> napi::Result<String> {
+        let sources: Vec<types::ListingSource> = parse_json(&sources_json)?;
+        let listings = collect_listings(&self.state, &sources, &body, epoch_ms(now)?)
+            .map_err(napi::Error::from_reason)?;
+        json_string(&listings)
+    }
+
+    #[napi]
     pub fn parse_listings(
         &self,
         source_json: String,
@@ -279,15 +393,9 @@ impl Collector {
     ) -> napi::Result<String> {
         let source: types::ListingSource = parse_json(&source_json)?;
         let at = epoch_ms(now)?;
-        let registry = { self.state.lock().registry.clone() };
-        let result = listing_json::parse_json(&source, &body, at)
-            .or_else(|| listing_html::parse_html(&source, &body, at, &registry))
-            .unwrap_or(types::ListingResult {
-                observations: Vec::new(),
-                outcome: types::ListingOutcome::Unsupported,
-            });
-        http::remember_listing(&self.state, &source.id, &body, &result);
-        json_string(&result)
+        let result = collect_listings(&self.state, &[source], &body, at)
+            .map_err(napi::Error::from_reason)?;
+        json_string(&result[0])
     }
 
     #[napi]
@@ -319,10 +427,7 @@ impl Collector {
     #[napi]
     pub fn missing_player_reason(&self, row_json: String, body: String) -> napi::Result<String> {
         let row: types::Observation = parse_json(&row_json)?;
-        let reason = detail_json::missing_json_reason(&row, &body)
-            .or_else(|| detail_html::missing_html_reason(&row, &body))
-            .unwrap_or(types::MissingPlayerReason::NoCompatibleMedia);
-        json_string(&reason)
+        json_string(&missing_reason(&row, &body))
     }
 
     #[napi]
@@ -447,36 +552,9 @@ impl Collector {
         body: String,
     ) -> napi::Result<String> {
         let row: types::Observation = parse_json(&row_json)?;
-        let specialized = matches!(
-            row.source_id.as_str(),
-            "tvapp"
-                | "tvapp-nba"
-                | "tvapp-nhl"
-                | "tvapp-mlb"
-                | "streamed"
-                | "sportsupa"
-                | "livesportpro"
-                | "sportsbite"
-                | "sportsfeed24"
-        );
-        let (resolver, mut action) = if specialized {
-            resolver::Resolver::begin(&game_id, &row, &body)
-        } else {
-            let (resolver, _) = resolver::Resolver::begin(&game_id, &row, &body);
-            let players = if let Some(players) =
-                detail_json::compatible_json_players(&game_id, &row, &body)
-            {
-                players
-            } else if let Some(players) = detail_html::resolved_html_players(&game_id, &row, &body)
-            {
-                players
-            } else {
-                let registry = { self.state.lock().registry.clone() };
-                detail_html::compatible_html_players(&game_id, &row, &body, &registry)
-                    .unwrap_or_default()
-            };
-            (resolver, resolver::ResolveAction::Done { players })
-        };
+        let registry = self.state.lock().registry.clone();
+        let (resolver, mut action) =
+            resolver::Resolver::for_source(&game_id, &row, &body, &registry);
         resolver.label_action(&mut action);
         let mut state = self.state.lock();
         let id = state.next_resolver_id;
@@ -495,17 +573,17 @@ impl Collector {
         request_index: u32,
         body: String,
     ) -> napi::Result<bool> {
-        let streamed = {
+        let needs_validation = {
             let state = self.state.lock();
             let resolver = state
                 .resolvers
                 .get(&id)
                 .ok_or_else(|| napi::Error::from_reason("unknown collector resolver"))?;
             resolver
-                .requires_streamed_validation(request_index as usize)
+                .requires_stream_validation(request_index as usize)
                 .map_err(napi::Error::from_reason)?
         };
-        Ok(!streamed || resolver::valid_streamed_response(&body))
+        Ok(!needs_validation || resolver::valid_stream_response(&body))
     }
 
     #[napi]

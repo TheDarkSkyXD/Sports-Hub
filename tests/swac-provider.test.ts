@@ -19,11 +19,24 @@ const requester=(metadata=event,body=media):Requester=>async(url,_signal,headers
   return new Response(url.href===segment?'segment':'#EXTM3U\n',{status:200});
 };
 
+test('SWAC rejects a changed timestamp format before requesting media, consistent with discovery', async () => {
+  const changed = { ...event, goLiveTime: 'Sat, 03 Oct 2026 22:50:00 GMT' };
+  const reads: string[] = [];
+  const read = requester(changed);
+  const provider = swacProvider(async (url, ...args) => {
+    reads.push(url.href);
+    return read(url, ...args);
+  });
+  await assert.rejects(provider.open(locator, signal()), /SWAC event is not live free football/);
+  assert.deepEqual(reads, [swacApiUrl('getVideo', event.id)]);
+});
+
 test('SWAC opens anonymous event media and confines its cross-host DVR graph',async()=>{
   const playback=await swacProvider(requester()).open(locator,signal());
   assert.equal(playback.root.identity,master);
   const variant=playback.root.resolve('0','playlist');assert.ok(variant);
   assert.ok(variant.resolve(segment,'media'));
+  assert.equal(variant.resolve(segment,'dash'), null);
   const child=variant.resolve(segment,'media');assert.ok(child);
   assert.equal((await child.read({signal:signal(),range:'bytes=0-187'})).status,200);
   for(const url of [segment.replace('swac-live5','swac-live4'),segment.replace('live.gideo.video','live.gideo.video.attacker.test'),

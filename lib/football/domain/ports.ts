@@ -3,6 +3,7 @@ import type { WorkingFeed } from './working-feed.ts';
 import type {FeedCheck} from './feed-check.ts';
 
 export type CandidateProbeResult=import('../shared.ts').MediaCheckResult;
+export type CandidatePreparationResult={kind:'prepared';screen?:import('../shared.ts').VideoScreen}|Exclude<CandidateProbeResult,{kind:'playable'}>;
 
 export type ProbeProgress={kind:'waiting'|'active';since:number};
 
@@ -12,7 +13,7 @@ export type SchedulePartition = { games: Game[]; at: number; week?: number };
 export type ScheduleHistoryIssue={kind:'loading';day:string}|{kind:'failed';day:string;reason:string};
 export type ScheduleProgress=SchedulePartition&{league:League;horizonErrors?:string[];history?:ScheduleHistoryIssue};
 export type ScheduleResult=Omit<ScheduleProgress,'history'>&{history?:Extract<ScheduleHistoryIssue,{kind:'failed'}>};
-export type ListingResult = { observations: Observation[]; outcome: 'parsed' | 'empty' | 'unsupported' | 'parser-changed' };
+export type ListingResult = { observations: Observation[]; changedDetails?: string[]; outcome: 'parsed' | 'empty' | 'unsupported' | 'parser-changed' };
 
 export class PartialListingReadError extends Error {
   readonly html:string;
@@ -59,6 +60,15 @@ export interface FootballRepository {
   close(): void;
 }
 
+export type VerificationReleaseOwner = 'adapter' | 'pipeline';
+type VerificationOperation<Result> = ((
+  locator: CandidateLocator,
+  signal: AbortSignal,
+  onProgress: (progress: ProbeProgress) => void,
+  target: VerificationTarget,
+  releaseOwner?: VerificationReleaseOwner,
+) => Promise<Result>) & { readonly concurrency?: number };
+
 export type FootballDependencies = {
   browserCollectorsAvailable?:boolean;
   store: FootballRepository;
@@ -69,12 +79,15 @@ export type FootballDependencies = {
   readSeasonMembership: (season: number, signal: AbortSignal) => Promise<SeasonMembership>;
   readHtml: (url: string, signal: AbortSignal) => Promise<string>;
   parseListings: (source: ListingSource, html: string, now: number) => ListingResult;
+  parseListingBatch?: (sources: readonly ListingSource[], html: string, now: number) => ListingResult[];
   enrichObservation: (observation: Observation, html: string) => Observation;
   compatiblePlayers?: (gameId: string, observation: Observation, html: string) => ResolvedPlayer[];
   tvappPlayers?: (gameId:string,observation:Observation,html:string,signal:AbortSignal)=>Promise<ResolvedPlayer[]>;
   resolvePlayers?: (gameId:string,observation:Observation,html:string,signal:AbortSignal)=>Promise<ResolvedPlayer[]>;
   missingPlayerReason: (observation: Observation, html: string) => MissingPlayerReason;
-  probeCandidate: ((locator: CandidateLocator, signal: AbortSignal, onProgress:(progress:ProbeProgress)=>void,target:VerificationTarget) => Promise<CandidateProbeResult>) & {readonly concurrency?:number};
+  probeCandidate: VerificationOperation<CandidateProbeResult>;
+  prepareCandidate?: VerificationOperation<CandidatePreparationResult>;
+  releaseVerification?: (target:VerificationTarget)=>Promise<void>;
   probeIdentity?: (locator: CandidateLocator) => string;
   persistableLocator?: (locator: CandidateLocator) => boolean;
   retryAfterMs: (error: unknown) => number;

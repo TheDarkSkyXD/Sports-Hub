@@ -40,7 +40,7 @@ function fixture(games:Game[],sources:ListingSource[],overrides:Partial<Omit<Foo
   const dir=mkdtempSync(join(tmpdir(),'source-startup-'));
   const coordinator=createFootballCoordinator(join(dir,'state.sqlite'),{
     now:()=>at,sources,schedules:[{id:'nfl',league:'nfl',path:'/fixture',group:null}],
-    readSchedule:async()=>({games,league:'nfl',at}),
+    readSchedule:async()=>({games,league:'nfl',at:overrides.now?.()??at}),
     readSeasonMembership:async()=>({season:2026,at,teams:{}}),
     readHtml:async()=>'<main>fixture</main>',
     parseListings:listing=>({outcome:'parsed',observations:games.map(match=>observation(match,listing))}),
@@ -51,6 +51,67 @@ function fixture(games:Game[],sources:ListingSource[],overrides:Partial<Omit<Foo
   });
   return {coordinator,path:join(dir,'state.sqlite'),close:async()=>{await coordinator.stop();rmSync(dir,{recursive:true,force:true});}};
 }
+
+test('one page serves all due league parsers without mixing their matches or errors',async()=>{
+  const live=game(1,0,'live'), other=game(2,0,'live');
+  const root=source('network');
+  const sources=['first','broken','second','separate'].map(id=>({...root,id,
+    url:id==='separate'?root.url+'?day=2':root.url}));
+  const reads:string[]=[];
+  const {coordinator,close}=fixture([live,other],sources,{
+    readHtml:async url=>{if(url.startsWith(root.url))reads.push(url);return url;},
+    parseListings:(row,body)=>{
+      if(row.id==='broken')throw new Error('parser-changed');
+      if(row.id==='separate')return {outcome:'empty',observations:[]};
+      if(body!==root.url)throw new Error('unexpected listing');
+      return {outcome:'parsed',observations:[observation(row.id==='first'?live:other,row)]};
+    },
+  });
+  try{
+    await coordinator.refresh(true);
+    await until(async()=>{
+      const reply=await coordinator.command({kind:'sources'});
+      return reply.kind==='sources'&&reply.snapshot.sources.every(row=>row.lastAttempt)
+        &&reply.snapshot.games.every(row=>row.candidates.length);
+    },'the remaining league should still publish its own game after a parser fails');
+    const reply=await coordinator.command({kind:'sources'});
+    assert.equal(reply.kind,'sources');
+    assert.deepEqual(Object.fromEntries(reply.snapshot.sources.map(row=>[row.id,row.lastAttempt?.outcome])),
+      {first:'parsed',broken:'failed',second:'parsed',separate:'empty'});
+    assert.deepEqual(Object.fromEntries(reply.snapshot.games.map(row=>[row.gameId,row.candidates.flatMap(feed=>feed.sourceIds)])),
+      {[live.id]:['first'],[other.id]:['second']});
+    assert.deepEqual(reads,[root.url,root.url+'?day=2']);
+  } finally {await close();}
+});
+
+test('a shared request failure backs off each league and the next sweep fetches fresh data',async()=>{
+  const root=source('network'), reads:string[]=[];
+  let now=at;
+  const {coordinator,close}=fixture([game(0,0,'live')],[root,{...root,id:'other'}],{
+    now:()=>now,
+    readHtml:async url=>{reads.push(url);if(now===at)throw new Error('timeout');return 'new page';},
+    parseListings:(_row,body)=>({outcome:body==='new page'?'empty':'parser-changed',observations:[]}),
+  });
+  const attempts=async()=>{
+    const reply=await coordinator.command({kind:'sources'});
+    assert.equal(reply.kind,'sources');
+    return reply.snapshot.sources.map(row=>row.lastAttempt);
+  };
+  try{
+    await coordinator.refresh(true);
+    await until(async()=>(await attempts()).every(row=>row?.outcome==='failed'),'both reads should back off');
+    const retryAt=(await attempts())[0]?.nextEligibleAt;
+    assert.ok(retryAt&&retryAt>at);
+    now=retryAt-1;
+    await coordinator.refresh(true);
+    const beforeRetry=reads.length;
+    now=retryAt;
+    await coordinator.refresh(true);
+    await until(async()=>(await attempts()).every(row=>row?.outcome==='empty'&&row.at===now),'a new page should be parsed after backoff');
+    assert.equal(beforeRetry,1);
+    assert.deepEqual(reads,[root.url,root.url]);
+  } finally {await close();}
+});
 
 test('a fast listing publishes a working live choice while another listing is pending',async()=>{
   const slow=gate(),live=game(0,0,'live');
@@ -324,6 +385,10 @@ test('an unchanged refreshed listing retains fresh choices while its detail refr
       id:candidate.id,observedAt:candidate.observedAt})),[{id:'gooz-100',observedAt:at}]);
     clock=at+60*60_000+1001;
     await coordinator.refresh(true);
+    const renewing=await coordinator.command({kind:'sources'});
+    assert.ok(renewing.kind==='sources'&&renewing.snapshot.games[0]?.candidates[0]?.availability.kind==='playable');
+    clock+=60_000;
+    await coordinator.refresh(true);
     const expired=await coordinator.command({kind:'sources'});
     assert.equal(expired.kind,'sources');
     if(expired.kind==='sources'){
@@ -575,8 +640,8 @@ test('a late near-kickoff choice enters the frontier before distant same-day sib
   });
   try {
     await coordinator.refresh(true);
-    await until(()=>calls.length===2,'the live game should occupy both physical slots');
-    assert.deepEqual(calls,['1000','1001']);
+    await until(()=>calls.length===2,'live and background work should each occupy a physical slot');
+    assert.deepEqual(calls,['1000','2000']);
     assert.deepEqual(await coordinator.command({kind:'check-sources',gameIds:[live.id],retry:false}),{kind:'ok'});
     const full=await coordinator.command({kind:'sources'});
     assert.equal(full.kind,'sources');
@@ -587,12 +652,12 @@ test('a late near-kickoff choice enters the frontier before distant same-day sib
       const reply=await coordinator.command({kind:'sources'});
       return reply.kind==='sources'&&reply.snapshot.games.find(row=>row.gameId===near.id)?.candidates[0]?.availability.kind==='checking';
     },'the near-kickoff choice should enter the full probe queue');
-    pending.shift()?.();
+    pending[1]?.();
     await until(()=>calls.length===3,'the near-kickoff check should start after a slot releases');
     assert.equal(calls[2],'3000');
-    pending.shift()?.();
+    pending[2]?.();
     await until(()=>calls.length===4,'another released slot should admit waiting work');
-    assert.equal(calls[3],'2000');
+    assert.equal(calls[3],'2001','The near-kickoff choice runs before the next distant sibling');
   } finally {listing.release();await close();}
 });
 

@@ -1,19 +1,13 @@
+import {publishedFrame} from '../../../native/collector/bridge.cjs';
 import type { CandidateLocator } from '../../football/shared.ts';
 import {scopedFetch,timedFetch} from '../probe-capacity.ts';
 import { boundedText, type PlaybackProvider, type ProviderPlayback } from '../provider.ts';
-import { edgestreamResource, publishedManifest } from './edgestream.ts';
+import { signedResource, publishedManifest } from './edgestream.ts';
 import {observedPublicPage} from './public-page.ts';
 
 type StreameastLocator=Extract<CandidateLocator,{provider:'streameast'}>;
 
-export function parseStreameastPlayer(html:string):{stream:string;url:string}|null {
-  const matches=[...html.matchAll(/<iframe\b[^>]*\bsrc=["']((?:https:)?\/\/streame\.center\/stream-east\/hls\.php\?stream=[A-Za-z0-9]{1,40})["'][^>]*>/gi)];
-  if(matches.length!==1)return null;
-  const url=new URL(matches[0][1], 'https://streame.center');
-  if(url.origin!=='https://streame.center'||url.pathname!=='/stream-east/hls.php'||[...url.searchParams.keys()].join(',')!=='stream')return null;
-  const stream=url.searchParams.get('stream')||'';
-  return /^[A-Za-z0-9]{1,40}$/.test(stream)?{stream,url:url.href}:null;
-}
+export const parseStreameastPlayer = publishedFrame.bind(null, 'streameast');
 
 export function streameastProvider(fetcher:typeof fetch=scopedFetch):PlaybackProvider<StreameastLocator> {
   return {provider:'streameast',async open(locator,signal,purpose='playback'):Promise<ProviderPlayback> {
@@ -28,7 +22,7 @@ export function streameastProvider(fetcher:typeof fetch=scopedFetch):PlaybackPro
     const manifest=publishedManifest(hlsHtml);
     if(!manifest){const observed=await observedPublicPage(new URL(published.url),signal,purpose);if(observed)return observed;throw new Error('StreamEast HLS source changed');}
     const address=new URL(manifest);
-    const root=edgestreamResource(manifest,{stream:published.stream,host:address.hostname,referer:published.url,fetcher},'playlist');
+    const root=signedResource(manifest,{stream:published.stream,host:address.hostname,referer:published.url,fetcher},'playlist');
     if(!root)throw new Error('StreamEast HLS source is unsupported');
     return {root,player:{url:published.url,referer:player},close(){}};
   }};

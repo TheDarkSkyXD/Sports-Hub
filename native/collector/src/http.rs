@@ -1,6 +1,6 @@
 use crate::registry::SourceRegistry;
 use crate::{
-    CatalogSnapshot, CollectorState, SportsfeedEvent,
+    CatalogSnapshot, CollectorState,
     error::CollectorError,
     types::{FetchFailure, ListingOutcome, ListingResult, ReadOutcome},
 };
@@ -10,9 +10,12 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, OnceLock},
+    future::Future,
+    sync::atomic::{AtomicUsize, Ordering},
+    sync::{Arc, OnceLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -40,14 +43,6 @@ fn matches(expression: &'static str, value: &str) -> bool {
         .or_insert_with(|| Regex::new(expression).expect("fixed discovery expression"))
         .clone();
     compiled.is_match(value)
-}
-
-fn invalid_fixture_escape(value: &str) -> bool {
-    value.match_indices('%').any(|(at, _)| {
-        value
-            .get(at + 1..at + 3)
-            .is_none_or(|escape| !escape.eq_ignore_ascii_case("20"))
-    })
 }
 
 pub fn swac_program_url(id: &str) -> String {
@@ -88,40 +83,77 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
         return false;
     };
     match host {
-        "ihdstreams.top" => {
+        "rockyvideo.st" | "strmfree.pk" => {
+            matches!(
+                value,
+                crate::embed_catalog::ROCKY | crate::embed_catalog::FREE
+            ) || crate::embed_catalog::detail(value).is_some()
+        }
+        "go2watch.st" | "nflstreams.org" => {
+            matches!(
+                value,
+                "https://nflstreams.org/"
+                    | crate::source_api::NFL_HOME
+                    | crate::source_api::NFL_LIVE
+                    | crate::source_api::NFL_SCORES
+                    | crate::source_api::NFL_CATALOG
+                    | crate::source_api::NFL_SCOREBOARD
+            ) || crate::source_api::nfl_team_catalog_url(value)
+                || crate::source_api::nfl_team_url(value)
+        }
+        "watchwrestling.re" | "wrestlinglive.in" => crate::wrestling_posts::allowed_url(value),
+        "piratecat.store" => {
+            value == crate::listing_json::PIRATECAT_LISTING
+                || value
+                    .strip_prefix(
+                        "https://piratecat.store/api_schedule.php?action=get_schedule&date=",
+                    )
+                    .is_some_and(|date| {
+                        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                            .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == date)
+                    })
+        }
+        "ihdstreams.top" | "ccrackstreams.top" => {
+            let category = url.path() == "/"
+                || host == "ihdstreams.top" && matches!(url.path(), "/index.php" | "/category.php");
             url.fragment().is_none()
                 && value == url.as_str()
-                && (matches!(url.path(), "/" | "/index.php" | "/category.php")
-                    && url.query_pairs().count() == 1
-                    && url.query_pairs().any(|(key, value)| {
-                        key == "sport"
-                            && matches!(
-                                value.as_ref(),
-                                "NFL"
-                                    | "NBA"
-                                    | "NHL"
-                                    | "MLB"
-                                    | "CFB"
-                                    | "WNBA"
-                                    | "UFC"
-                                    | "Boxing"
-                                    | "WWE"
-                                    | "F1"
-                            )
-                    })
+                && (category
+                    && matches!(
+                        url.query().and_then(|query| query.strip_prefix("sport=")),
+                        Some(
+                            "NFL"
+                                | "NBA"
+                                | "NHL"
+                                | "MLB"
+                                | "CFB"
+                                | "WNBA"
+                                | "UFC"
+                                | "Boxing"
+                                | "WWE"
+                                | "F1"
+                        )
+                    )
                     || url.query().is_none()
                         && matches(r"^/watch/[a-z0-9]+(?:-[a-z0-9]+)*$", url.path()))
         }
-        "mlbbite.org" => {
+        "methstreams.ch" => {
             url.query().is_none()
                 && url.fragment().is_none()
                 && value == url.as_str()
                 && (matches!(
                     url.path(),
-                    "/" | "/MLB" | "/NBA" | "/NFL" | "/Fight" | "/Motor-Sports"
-                ) || matches(r"^/(?:event/)?[a-z0-9]+(?:-[a-z0-9]+)*$", url.path()))
+                    "/update/nfl" | "/update/nba" | "/update/mlb" | "/update/ufc" | "/update/f1"
+                ) || matches(r"^/game/m-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{4}$", url.path()))
         }
-        "buffstreams.ch" => {
+        "methstreams1.st" => {
+            value == url.as_str()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && (url.path() == "/sport/nba"
+                    || matches(r"^/event/m-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{4}$", url.path()))
+        }
+        "buffstreams.ch" | "buffstreams.tips" => {
             url.query().is_none()
                 && url.fragment().is_none()
                 && (matches!(
@@ -145,22 +177,19 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
                     || matches(r"^/event/[a-z0-9]+(?:-[a-z0-9]+)*$", url.path()))
                 && value == url.as_str()
         }
-        "foxtrend.app" => {
-            url.query().is_none()
+        "foxtrend.fyi" => {
+            matches!(
+                value,
+                "https://foxtrend.fyi/" | "https://foxtrend.fyi/UFC" | "https://foxtrend.fyi/F1"
+            ) || value == url.as_str()
+                && url.query().is_none()
                 && url.fragment().is_none()
-                && matches!(
-                    url.path(),
-                    "/home"
-                        | "/"
-                        | "/American-Football"
-                        | "/Basketball"
-                        | "/Ice-Hockey"
-                        | "/Baseball"
-                        | "/Motor-Sports"
-                        | "/Fight"
-                )
-                && value == url.as_str()
+                && matches(r"^/game/[a-z0-9]+(?:-[a-z0-9]+)*$", url.path())
         }
+        "foxtrend.app" => matches!(
+            value,
+            "https://foxtrend.app/home" | "https://foxtrend.app/Fight"
+        ),
         "foxiy.st" => {
             url.query().is_none()
                 && url.fragment().is_none()
@@ -173,10 +202,17 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
                 ))
                 && value == url.as_str()
         }
-        "trend48.st" | "iohit.st" => {
+        "nhlbite.st" => {
+            value == "https://nhlbite.st/" || crate::event_policy::nhlbite_slug(value).is_some()
+        }
+        "trendy448.st" => value == "https://trendy448.st/",
+        "rigiy.st" => matches(r"^https://rigiy\.st/event/[a-z0-9]+(?:-[a-z0-9]+)*$", value),
+        "trend8.st" | "iohit.st" => {
             url.query().is_none()
                 && url.fragment().is_none()
                 && (url.path() == "/"
+                    || host == "trend8.st" && value == crate::source_api::TREND_CATALOG
+                    || host == "iohit.st" && crate::event_policy::iohit_event_path(url.path())
                     || matches(r"^/event/[a-z0-9]+(?:-[a-z0-9]+)*$", url.path())
                     || host == "iohit.st"
                         && matches(
@@ -185,31 +221,30 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
                         ))
                 && value == url.as_str()
         }
-        "sportsurgei.is" | "nbabitez.com" => {
+        "sportsurgei.is"
+        | "www.sportsurge.casa"
+        | "nbabitez.com"
+        | "sportsurgez.st"
+        | "nbabite.vg" => {
             url.query().is_none()
                 && url.fragment().is_none()
                 && (url.path() == "/"
+                    || host == "nbabite.vg" && matches(r"^/(?:new|[1-9][0-9]{0,2})$", url.path())
                     || matches(r"^/[A-Za-z0-9-]+/[1-9][0-9]{0,11}$", url.path())
                     || host == "sportsurgei.is"
                         && matches(
                             r"^/(?:nfl|nba|nhl|mlb|formula1|motogp|ufc|boxing)$",
                             url.path(),
+                        )
+                    || host == "www.sportsurge.casa"
+                        && matches!(
+                            url.path(),
+                            "/formula1-streams/" | "/motogp-streams/" | "/boxing-live-streams"
                         ))
                 && value == url.as_str()
         }
-        "streamed.st" | "streamed.pk" => {
-            value == format!("https://{host}/api/matches/all")
-                || matches(
-                    r"^https://streamed\.(?:st|pk)/api/stream/[a-z][a-z0-9-]{0,39}/[a-zA-Z0-9_-]{1,160}$",
-                    value,
-                )
-                || matches(
-                    r"^https://streamed\.(?:st|pk)/watch/[a-zA-Z0-9_-]{1,160}$",
-                    value,
-                )
-        }
         "api.kultsport.com" => {
-            value == "https://api.kultsport.com/api/matches/all"
+            value == LIVESPORTPRO_CATALOG
                 || matches(
                     r"^https://api\.kultsport\.com/api/matches/all#[a-zA-Z0-9_-]{1,160}$",
                     value,
@@ -223,16 +258,10 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
         "bestfreestreaming.app" => {
             matches!(
                 value,
-                "https://bestfreestreaming.app/api/xhr" | "https://bestfreestreaming.app/api/xrhs"
+                SPORTSFEED24_CATALOG | "https://bestfreestreaming.app/api/xrhs"
             )
         }
-        "sportsfeed24.st" => {
-            matches(
-                r"^https://sportsfeed24\.st/fixture/[A-Za-z0-9%._~-]+-vs-[A-Za-z0-9%._~-]+$",
-                value,
-            ) && !invalid_fixture_escape(value)
-                && value == url.as_str()
-        }
+        "sportsfeed24.st" => crate::event_policy::sportsfeed_teams(value).is_some(),
         "totalsportek1.is" | "links.totalsportek1.is" => {
             url.query().is_none()
                 && url.fragment().is_none()
@@ -242,16 +271,17 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
                 )
                 && value == url.as_str()
         }
-        "crichd.pk" | "m.crichd.pk" => {
-            url.query().is_none()
-                && url.fragment().is_none()
-                && (url.path() == "/" || matches(r"^/event/[a-z0-9]+(?:-[a-z0-9]+)*$", url.path()))
-                && value == url.as_str()
+        "crichd.pk" | "m.crichd.pk" | "www.footystreams.pk" => {
+            value == format!("https://{host}/")
+                || crate::event_policy::crichd_event_slug(value).is_some()
         }
         "sportsbite.org" => {
             value == "https://sportsbite.org/matches"
+                || value == crate::listing_json::SPORTSBITE_MATCHES
+                || value == crate::listing_json::SPORTSBITE_BOARD
                 || value
                     .strip_prefix("https://sportsbite.org/event/")
+                    .or_else(|| value.strip_prefix("https://sportsbite.org/watch/"))
                     .and_then(crate::listing_json::sportsbite_event_url)
                     .as_deref()
                     == Some(value)
@@ -267,6 +297,13 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
                     })
         }
         "tv.swac.org" => swac_program_id(value).is_some(),
+        "tvapp1.pk" => {
+            value == crate::listing_json::TVAPP_CATALOG
+                || value == url.as_str()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && matches(r"^/watch/[a-zA-Z0-9-]{1,120}$", url.path())
+        }
         _ => {
             registry.contains_host(host)
                 || host == "gooz.aapmains.net"
@@ -274,7 +311,6 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
                 || url.query().is_none()
                     && url.fragment().is_none()
                     && match host {
-                        "tvapp1.pk" => matches(r"^/watch/[a-zA-Z0-9-]{1,120}$", url.path()),
                         "ppv.st" => {
                             matches(
                                 r"^/live/(?:(?:wwe|tna|aew)/[0-9]{4}-[0-9]{2}-[0-9]{2}|[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]{0,18})$",
@@ -293,6 +329,7 @@ pub fn allowed_discovery_url(value: &str, registry: &SourceRegistry) -> bool {
     }
 }
 
+#[derive(Clone)]
 pub struct PageResponse {
     pub status: u16,
     pub location: Option<String>,
@@ -300,22 +337,268 @@ pub struct PageResponse {
     pub body: Option<Vec<u8>>,
 }
 
-pub(crate) trait PageReader: Send + Sync {
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) enum RequestBody {
+    Json(String),
+    Form(String),
+    Schedule(String),
+}
+
+impl RequestBody {
+    fn text(&self) -> &str {
+        match self {
+            Self::Json(body) | Self::Form(body) => body,
+            Self::Schedule(_) => "",
+        }
+    }
+
+    fn content_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Json(_) => Some("application/json"),
+            Self::Form(_) => Some("application/x-www-form-urlencoded"),
+            Self::Schedule(_) => None,
+        }
+    }
+}
+
+type RequestKey = (String, String, Option<RequestBody>);
+
+use crate::livesportpro::CATALOG as LIVESPORTPRO_CATALOG;
+const SPORTSFEED24_CATALOG: &str = "https://bestfreestreaming.app/api/xhr";
+
+pub(crate) trait PageReader: Clone + Send + Sync + 'static {
+    fn resources(&self) -> &Arc<RequestResources>;
+    fn observation_time(&self) -> i64 {
+        now_ms()
+    }
+
     async fn request(
         &self,
         url: &str,
-        body: Option<&str>,
+        body: Option<&RequestBody>,
         accept: &str,
         cancel: &CancellationToken,
-    ) -> Result<PageResponse, FetchFailure>;
+    ) -> Result<PageResponse, FetchFailure> {
+        if body.is_some() && !shared_catalog_url(url) {
+            return self.request_with_budget(url, body, accept, cancel).await;
+        }
+        if cancel.is_cancelled() {
+            return Err(failure("aborted"));
+        }
+        let resources = self.resources().clone();
+        let key = (url.to_owned(), accept.to_owned(), body.cloned());
+        let (mut waiter, start) = {
+            let mut in_flight = resources.in_flight.lock();
+            let start = !in_flight.contains_key(&key);
+            let read = in_flight
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    Arc::new(InFlightRead {
+                        cancel: CancellationToken::new(),
+                        result: tokio::sync::watch::channel(None).0,
+                        waiters: AtomicUsize::new(0),
+                    })
+                })
+                .clone();
+            read.waiters.fetch_add(1, Ordering::Relaxed);
+            let receiver = read.result.subscribe();
+            (
+                ReadWaiter {
+                    resources: resources.clone(),
+                    key: key.clone(),
+                    read,
+                    receiver,
+                },
+                start,
+            )
+        };
+        if start {
+            let reader = self.clone();
+            let read = waiter.read.clone();
+            tokio::spawn(async move {
+                let result = reader
+                    .request_with_budget(&key.0, key.2.as_ref(), &key.1, &read.cancel)
+                    .await;
+                let mut in_flight = resources.in_flight.lock();
+                if in_flight
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &read))
+                {
+                    in_flight.remove(&key);
+                }
+                read.result.send_replace(Some(result));
+            });
+        }
+        loop {
+            if cancel.is_cancelled() {
+                return Err(failure("aborted"));
+            }
+            if let Some(result) = waiter.receiver.borrow_and_update().clone() {
+                return result;
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(failure("aborted")),
+                result = waiter.receiver.changed() => result.map_err(|_| failure("fetch failed"))?,
+            }
+        }
+    }
+
+    fn request_with_budget(
+        &self,
+        url: &str,
+        body: Option<&RequestBody>,
+        accept: &str,
+        cancel: &CancellationToken,
+    ) -> impl Future<Output = Result<PageResponse, FetchFailure>> + Send {
+        async move {
+            let _admission = self.resources().acquire(url, cancel).await?;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let read = || self.request_wire(url, body, accept, cancel);
+                let result = read().await;
+                if let Err(error) = &result
+                    && error.message == "fetch failed"
+                    && error.retry_after_ms.is_none()
+                    && !cancel.is_cancelled()
+                    && match body {
+                        None => shared_catalog_url(url),
+                        Some(RequestBody::Json(_)) => url == SPORTSFEED24_CATALOG,
+                        _ => false,
+                    }
+                {
+                    return read().await;
+                }
+                result
+            })
+            .await
+            .map_err(|_| failure("timed out"))?
+        }
+    }
+
+    fn request_wire(
+        &self,
+        url: &str,
+        body: Option<&RequestBody>,
+        accept: &str,
+        cancel: &CancellationToken,
+    ) -> impl Future<Output = Result<PageResponse, FetchFailure>> + Send;
+}
+
+fn shared_catalog_url(url: &str) -> bool {
+    if crate::source_api::shared_catalog_url(url) {
+        return true;
+    }
+    if url
+        .strip_prefix("https://piratecat.store/api_schedule.php?action=get_schedule&date=")
+        .is_some_and(|date| {
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == date)
+        })
+    {
+        return true;
+    }
+    matches!(
+        url,
+        LIVESPORTPRO_CATALOG
+            | SPORTSFEED24_CATALOG
+            | crate::embed_catalog::ROCKY
+            | crate::embed_catalog::FREE
+            | "https://api.ppv.st/api/streams"
+            | "https://www.sportsurge.casa/"
+            | "https://sportsurgez.st/"
+            | "https://streamcenter.st/api/matches/football"
+            | "https://streamcenter.st/api/matches/basketball"
+            | "https://streamcenter.st/api/matches/hockey"
+            | "https://streamcenter.st/api/matches/baseball"
+    ) || url == crate::listing_json::TVAPP_CATALOG
+}
+
+struct InFlightRead {
+    cancel: CancellationToken,
+    result: tokio::sync::watch::Sender<Option<Result<PageResponse, FetchFailure>>>,
+    waiters: AtomicUsize,
+}
+
+struct ReadWaiter {
+    resources: Arc<RequestResources>,
+    key: RequestKey,
+    read: Arc<InFlightRead>,
+    receiver: tokio::sync::watch::Receiver<Option<Result<PageResponse, FetchFailure>>>,
+}
+
+impl Drop for ReadWaiter {
+    fn drop(&mut self) {
+        let mut in_flight = self.resources.in_flight.lock();
+        if self.read.waiters.fetch_sub(1, Ordering::Relaxed) == 1 {
+            if in_flight
+                .get(&self.key)
+                .is_some_and(|current| Arc::ptr_eq(current, &self.read))
+            {
+                in_flight.remove(&self.key);
+            }
+            self.read.cancel.cancel();
+        }
+    }
+}
+
+pub(crate) struct RequestResources {
+    global: Arc<Semaphore>,
+    origins: Mutex<HashMap<String, Weak<Semaphore>>>,
+    in_flight: Mutex<HashMap<RequestKey, Arc<InFlightRead>>>,
+}
+
+impl Default for RequestResources {
+    fn default() -> Self {
+        Self {
+            global: Arc::new(Semaphore::new(16)),
+            origins: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl RequestResources {
+    async fn acquire(
+        &self,
+        url: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), FetchFailure> {
+        let origin = Url::parse(url)
+            .map_err(|_| failure("fetch failed"))?
+            .origin()
+            .ascii_serialization();
+        let host = {
+            let mut origins = self.origins.lock();
+            origins.retain(|_, permits| permits.strong_count() > 0);
+            match origins.get(&origin).and_then(Weak::upgrade) {
+                Some(permits) => permits,
+                None => {
+                    let permits = Arc::new(Semaphore::new(6));
+                    origins.insert(origin, Arc::downgrade(&permits));
+                    permits
+                }
+            }
+        };
+        let host = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(failure("aborted")),
+            permit = host.acquire_owned() => permit.map_err(|_| failure("aborted"))?,
+        };
+        let global = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(failure("aborted")),
+            permit = self.global.clone().acquire_owned() => permit.map_err(|_| failure("aborted"))?,
+        };
+        Ok((host, global))
+    }
 }
 
 #[derive(Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    resources: Arc<RequestResources>,
 }
 
-fn public_ip(address: std::net::IpAddr) -> bool {
+pub(crate) fn public_ip(address: std::net::IpAddr) -> bool {
     !address.is_multicast()
         && !iprfc::RFC6890.contains(&address)
         && match address {
@@ -373,7 +656,13 @@ impl ReqwestTransport {
             .map_err(|error| {
                 CollectorError::InvalidState(format!("collector HTTP client unavailable: {error}"))
             })?;
-        Ok(Self { client })
+        static RESOURCES: OnceLock<Arc<RequestResources>> = OnceLock::new();
+        Ok(Self {
+            client,
+            resources: RESOURCES
+                .get_or_init(|| Arc::new(RequestResources::default()))
+                .clone(),
+        })
     }
 }
 
@@ -385,10 +674,14 @@ fn failure(message: impl Into<String>) -> FetchFailure {
 }
 
 impl PageReader for ReqwestTransport {
-    async fn request(
+    fn resources(&self) -> &Arc<RequestResources> {
+        &self.resources
+    }
+
+    async fn request_wire(
         &self,
         url: &str,
-        body: Option<&str>,
+        body: Option<&RequestBody>,
         accept: &str,
         cancel: &CancellationToken,
     ) -> Result<PageResponse, FetchFailure> {
@@ -408,9 +701,14 @@ impl PageReader for ReqwestTransport {
             .header(reqwest::header::USER_AGENT, "SundayRoom/1.0")
             .header(reqwest::header::ACCEPT, accept);
         let request = if let Some(body) = body {
+            let mut request = request.body(body.text().to_string());
+            if let Some(content_type) = body.content_type() {
+                request = request.header(reqwest::header::CONTENT_TYPE, content_type);
+            }
+            if let RequestBody::Schedule(token) = body {
+                request = request.header("fetch-token", token);
+            }
             request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.to_string())
         } else {
             request
         };
@@ -496,39 +794,33 @@ async fn read_page<R: PageReader>(
     reader: &R,
     registry: &SourceRegistry,
     url: &str,
-    body: Option<&str>,
+    body: Option<&RequestBody>,
     accept: &str,
     cancel: &CancellationToken,
 ) -> Result<String, FetchFailure> {
     let original = Url::parse(url).map_err(|_| failure("unsupported-discovery-address"))?;
     let mut current = original.clone();
-    let mut redirect_location: Option<String> = None;
     for _ in 0..=3 {
         if cancel.is_cancelled() {
             return Err(failure("aborted"));
         }
-        if !allowed_discovery_url(current.as_str(), registry)
-            || (current.host_str() != original.host_str()
-                && !(original.host_str() == Some("crichd.pk")
-                    && current.host_str() == Some("m.crichd.pk")
-                    || matches(
-                        r"^https://streamcenter\.st/api/stream-link/iframe/event-espn-league-(?:football-college-football|basketball-(?:nba|wnba)|hockey-nhl|baseball-mlb)-[0-9]{5,12}/[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
-                        url,
-                    ) && redirect_location.as_deref().is_some_and(|location| {
-                        matches(
-                            r"^https://streame\.center/embed/ch[0-9]{1,4}\.php$",
-                            location,
-                        )
-                    })))
+        if current.host_str() != original.host_str()
+            && !(original.host_str() == Some("crichd.pk")
+                && current.host_str() == Some("m.crichd.pk")
+                || matches!(
+                    (original.as_str(), current.as_str()),
+                    ("https://foxtrend.app/home", "https://foxtrend.fyi/")
+                        | ("https://foxtrend.app/Fight", "https://foxtrend.fyi/UFC")
+                ))
         {
+            return Err(failure("source-moved"));
+        }
+        if !allowed_discovery_url(current.as_str(), registry) {
             return Err(failure("unsupported-discovery-address"));
         }
-        let page = tokio::time::timeout(
-            Duration::from_secs(10),
-            reader.request(current.as_str(), body, accept, cancel),
-        )
-        .await
-        .map_err(|_| failure("timed out"))??;
+        let page = reader
+            .request(current.as_str(), body, accept, cancel)
+            .await?;
         if (300..400).contains(&page.status) {
             let location = page
                 .location
@@ -539,7 +831,6 @@ async fn read_page<R: PageReader>(
             if body.is_some() && next != original {
                 return Err(failure("unsupported-discovery-address"));
             }
-            redirect_location = Some(location);
             current = next;
             continue;
         }
@@ -573,6 +864,92 @@ fn error_message(message: impl Into<String>) -> ReadOutcome {
     failed(failure(message))
 }
 
+const CATALOG_TTL_MS: i64 = 30 * 60_000;
+
+pub(crate) struct CachedEvents {
+    at: i64,
+    index: crate::listing_json::EventCatalog,
+}
+
+impl CachedEvents {
+    fn event(&self, id: &str) -> Result<String, FetchFailure> {
+        self.index
+            .get(id)
+            .map(str::to_owned)
+            .ok_or_else(|| failure("parser-changed"))
+    }
+}
+
+async fn catalog_event<R: PageReader>(
+    reader: &R,
+    registry: &SourceRegistry,
+    state: &Arc<Mutex<CollectorState>>,
+    key: &str,
+    url: &str,
+    id: &str,
+    cancel: &CancellationToken,
+) -> Result<String, FetchFailure> {
+    let fresh = |snapshot: &&CachedEvents| now_ms() - snapshot.at <= CATALOG_TTL_MS;
+    if let Some(snapshot) = state.lock().events.get(key).filter(fresh) {
+        return snapshot.event(id);
+    }
+    let body = read_page(reader, registry, url, None, "application/json", cancel).await?;
+    let index = crate::listing_json::EventCatalog::parse(key, &body)
+        .ok_or_else(|| failure("parser-changed"))?;
+    let mut state = state.lock();
+    if let Some(snapshot) = state.events.get(key).filter(fresh) {
+        return snapshot.event(id);
+    }
+    let snapshot = CachedEvents {
+        at: now_ms(),
+        index,
+    };
+    let event = snapshot.event(id);
+    state.events.insert(key.to_string(), snapshot);
+    event
+}
+
+fn cache_events(
+    state: &Arc<Mutex<CollectorState>>,
+    key: &str,
+    body: &str,
+    result: &ListingResult,
+    at: i64,
+) -> Vec<String> {
+    let Some(index) = crate::listing_json::EventCatalog::parse(key, body) else {
+        state.lock().events.remove(key);
+        return Vec::new();
+    };
+    remember_events(state, key, index, result, at)
+}
+
+fn remember_events(
+    state: &Arc<Mutex<CollectorState>>,
+    key: &str,
+    index: crate::listing_json::EventCatalog,
+    result: &ListingResult,
+    at: i64,
+) -> Vec<String> {
+    let mut state = state.lock();
+    let mut changed = Vec::new();
+    if let Some(previous) = state.events.get(key) {
+        for row in &result.observations {
+            let Some((_, id)) = row.id.split_once(':') else {
+                continue;
+            };
+            if let Some(next) = index.get(id)
+                && previous.index.get(id) != Some(next)
+            {
+                changed.push(row.id.clone());
+            }
+        }
+    }
+    state
+        .events
+        .insert(key.to_owned(), CachedEvents { at, index });
+    changed
+}
+
 fn catalog_body(
     state: &Arc<Mutex<CollectorState>>,
     source_id: &str,
@@ -582,10 +959,58 @@ fn catalog_body(
         .catalogs
         .get(source_id)
         .ok_or_else(|| failure("catalog-expired"))?;
-    if now_ms() - snapshot.at > 30 * 60_000 {
+    if now_ms() - snapshot.at > CATALOG_TTL_MS {
         return Err(failure("catalog-expired"));
     }
     Ok(snapshot.body.clone())
+}
+
+/// Event reads come from the catalog the listing kept. After a restart or expiry the catalog is read again here.
+async fn catalog_or_read<R: PageReader>(
+    reader: &R,
+    registry: &SourceRegistry,
+    state: &Arc<Mutex<CollectorState>>,
+    source_id: &str,
+    url: &str,
+    cancel: &CancellationToken,
+) -> Result<String, FetchFailure> {
+    if let Ok(body) = catalog_body(state, source_id) {
+        return Ok(body);
+    }
+    let body = read_page(reader, registry, url, None, "application/json", cancel).await?;
+    if url.starts_with(crate::listing_json::PIRATECAT_LISTING) {
+        let schedule = crate::listing_json::piratecat_schedule(&body).map_err(failure)?;
+        if crate::listing_json::piratecat_event_url(&schedule.date) != url {
+            return Err(failure("parser-changed"));
+        }
+    }
+    state.lock().catalogs.insert(
+        source_id.to_string(),
+        CatalogSnapshot {
+            body: body.clone(),
+            at: now_ms(),
+        },
+    );
+    Ok(body)
+}
+
+pub(crate) fn collect_embed_listing(
+    state: &Arc<Mutex<CollectorState>>,
+    source: &str,
+    body: &str,
+    at: i64,
+) -> (ListingResult, Vec<String>) {
+    let Some((listing, index)) = crate::embed_catalog::listing(source, body, at) else {
+        return (
+            ListingResult {
+                outcome: ListingOutcome::ParserChanged,
+                observations: vec![],
+            },
+            vec![],
+        );
+    };
+    let changed = remember_events(state, source, index, &listing, now_ms());
+    (listing, changed)
 }
 
 pub fn remember_listing(
@@ -593,55 +1018,138 @@ pub fn remember_listing(
     source_id: &str,
     body: &str,
     result: &ListingResult,
-) {
+) -> Vec<String> {
     if !matches!(
         result.outcome,
         ListingOutcome::Parsed | ListingOutcome::Empty
     ) {
-        return;
+        return Vec::new();
     }
     let at = now_ms();
-    let mut state = state.lock();
-    if matches!(
-        source_id,
-        "streamed"
-            | "sportsupa"
-            | "livesportpro"
-            | "sportsbite"
-            | "streamcenter"
-            | "streamcenter-nba"
-            | "streamcenter-nhl"
-            | "streamcenter-mlb"
-    ) {
-        state.catalogs.insert(
-            source_id.to_string(),
-            CatalogSnapshot {
-                body: body.to_string(),
-                at,
-            },
-        );
-    } else if source_id == "sportsfeed24" {
-        let complete = serde_json::from_str::<Value>(body)
-            .ok()
-            .is_some_and(|input| input.get("complete") == Some(&Value::Bool(true)));
-        if complete {
-            state.sportsfeed_events.clear();
-        }
-        for observation in &result.observations {
-            if let Some((team_a, team_b)) = observation.title.rsplit_once(" vs ")
-                && !team_a.is_empty()
+    match source_id {
+        "livesportpro" | "streamcenter" | "streamcenter-nba" | "streamcenter-nhl"
+        | "streamcenter-mlb" => return cache_events(state, source_id, body, result, at),
+        "sportsbite" => {
+            use crate::listing_json::{SPORTSBITE_BOARD, SportsbitePages};
+            if let Ok(pages) = serde_json::from_str::<SportsbitePages>(body) {
+                let mut changes = cache_events(state, source_id, &pages.matches, result, at);
+                changes.extend(cache_events(
+                    state,
+                    SPORTSBITE_BOARD,
+                    &pages.board,
+                    result,
+                    at,
+                ));
+                return changes;
+            }
+            let key = if result
+                .observations
+                .first()
+                .is_some_and(|row| row.id.starts_with("sportsbite:ppv-"))
             {
-                state.sportsfeed_events.insert(
-                    observation.url.clone(),
-                    SportsfeedEvent {
-                        team_a: team_a.to_string(),
-                        team_b: team_b.to_string(),
+                SPORTSBITE_BOARD
+            } else {
+                source_id
+            };
+            return cache_events(state, key, body, result, at);
+        }
+        _ => {}
+    }
+    let mut state = state.lock();
+    if state
+        .registry
+        .get(source_id)
+        .is_some_and(|source| source.family == "wrestling-post")
+    {
+        if let Ok(crate::source_api::ApiListing::WrestlingPosts { posts }) =
+            serde_json::from_str(body)
+        {
+            state.catalogs.retain(|key,snapshot| !key.starts_with("source-api:") ||
+                !matches!(serde_json::from_str::<crate::source_api::ApiDetail>(&snapshot.body),
+                    Ok(crate::source_api::ApiDetail::WrestlingPost{post}) if post.observation.source_id == source_id));
+            for post in posts {
+                state.catalogs.insert(
+                    format!("source-api:{}", post.observation.url),
+                    CatalogSnapshot {
+                        body: serde_json::to_string(&crate::source_api::ApiDetail::WrestlingPost {
+                            post,
+                        })
+                        .expect("typed wrestling publication"),
+                        at,
+                    },
+                );
+            }
+        }
+        return Vec::new();
+    }
+    if let Some(source) = state.registry.get(source_id)
+        && let Some(publications) = crate::source_api::publications(source, body, at)
+    {
+        let schedule = source.family == "vipbox";
+        let mut grouped: HashMap<String, Vec<crate::source_api::Publication>> = HashMap::new();
+        for publication in publications {
+            grouped
+                .entry(publication.observation.url.clone())
+                .or_default()
+                .push(publication);
+        }
+        state.catalogs.retain(|key, snapshot| {
+            if !key.starts_with("source-api:") {
+                return true;
+            }
+            match serde_json::from_str::<crate::source_api::ApiDetail>(&snapshot.body) {
+                Ok(crate::source_api::ApiDetail::Nfl { publication }) => {
+                    publication.observation.source_id != source_id
+                }
+                Ok(crate::source_api::ApiDetail::Schedule { publications, .. }) => !publications
+                    .iter()
+                    .any(|row| row.observation.source_id == source_id),
+                _ => true,
+            }
+        });
+        for (url, mut publications) in grouped {
+            let detail = if schedule {
+                crate::source_api::ApiDetail::Schedule {
+                    publications,
+                    html: String::new(),
+                }
+            } else {
+                if publications.len() != 1 {
+                    continue;
+                }
+                crate::source_api::ApiDetail::Nfl {
+                    publication: publications.remove(0),
+                }
+            };
+            state.catalogs.insert(
+                format!("source-api:{url}"),
+                CatalogSnapshot {
+                    body: serde_json::to_string(&detail).expect("typed API publication"),
+                    at,
+                },
+            );
+        }
+        return Vec::new();
+    }
+    if source_id == "piratecat" {
+        let pages = serde_json::from_str::<Vec<Value>>(body).unwrap_or_else(|_| {
+            serde_json::from_str(body)
+                .map(|page| vec![page])
+                .unwrap_or_default()
+        });
+        for page in pages {
+            if let Ok(schedule) = crate::listing_json::piratecat_schedule(&page.to_string()) {
+                state.catalogs.insert(
+                    crate::listing_json::piratecat_event_url(&schedule.date),
+                    CatalogSnapshot {
+                        body: page.to_string(),
                         at,
                     },
                 );
             }
         }
     }
+    Vec::new()
 }
 
 pub(crate) async fn read_html_with<R: PageReader>(
@@ -654,6 +1162,389 @@ pub(crate) async fn read_html_with<R: PageReader>(
         return error_message("aborted");
     }
     let registry = { state.lock().registry.clone() };
+    if matches!(
+        url,
+        "https://trend8.st/" | "https://trendy448.st/" | crate::source_api::TREND_CATALOG
+    ) {
+        let prior_failure = state
+            .lock()
+            .catalogs
+            .get("trend48-api-failure")
+            .map(|snapshot| (snapshot.body.clone(), snapshot.at));
+        if let Some((body, at)) = prior_failure
+            && let Ok(mut error) = serde_json::from_str::<FetchFailure>(&body)
+        {
+            let elapsed = now_ms() - at;
+            let delay = error
+                .retry_after_ms
+                .unwrap_or(60_000)
+                .max(60_000)
+                .min(i64::MAX as u64) as i64;
+            if (0..delay).contains(&elapsed) {
+                error.retry_after_ms = Some((delay - elapsed) as u64);
+                return failed(error);
+            }
+        }
+        let cached = state
+            .lock()
+            .catalogs
+            .get(crate::source_api::TREND_CATALOG)
+            .filter(|snapshot| (0..60_000).contains(&(now_ms() - snapshot.at)))
+            .map(|snapshot| snapshot.body.clone());
+        if let Some(body) = cached {
+            return ReadOutcome::Complete(body);
+        }
+        let result = read_page(
+            reader,
+            &registry,
+            crate::source_api::TREND_CATALOG,
+            None,
+            "application/json",
+            cancel,
+        )
+        .await
+        .and_then(|body| {
+            if registry.get("trend48").is_none_or(|source| {
+                crate::source_api::trend_listing(source, &body, now_ms()).outcome
+                    == ListingOutcome::ParserChanged
+            }) {
+                Err(failure("parser-changed"))
+            } else {
+                Ok(body)
+            }
+        });
+        let body = match result {
+            Ok(body) => body,
+            Err(mut error) => {
+                if error.message != "aborted" {
+                    error.retry_after_ms = Some(error.retry_after_ms.unwrap_or(0).max(60_000));
+                    state.lock().catalogs.insert(
+                        "trend48-api-failure".to_string(),
+                        CatalogSnapshot {
+                            body: serde_json::to_string(&error).expect("typed source failure"),
+                            at: now_ms(),
+                        },
+                    );
+                }
+                return failed(error);
+            }
+        };
+        if cancel.is_cancelled() {
+            return error_message("aborted");
+        }
+        state.lock().catalogs.remove("trend48-api-failure");
+        state.lock().catalogs.insert(
+            crate::source_api::TREND_CATALOG.to_string(),
+            CatalogSnapshot {
+                body: body.clone(),
+                at: now_ms(),
+            },
+        );
+        return ReadOutcome::Complete(body);
+    }
+    let cached_api = catalog_body(state, &format!("source-api:{url}")).ok();
+    if let Some(body) = cached_api {
+        match serde_json::from_str::<crate::source_api::ApiDetail>(&body) {
+            Ok(
+                crate::source_api::ApiDetail::Nfl { .. }
+                | crate::source_api::ApiDetail::WrestlingPost { .. },
+            ) => return ReadOutcome::Complete(body),
+            Ok(crate::source_api::ApiDetail::Schedule { publications, .. }) => {
+                let html = match read_page(reader, &registry, url, None, "text/html", cancel).await
+                {
+                    Ok(body) => body,
+                    Err(error) => return failed(error),
+                };
+                return ReadOutcome::Complete(
+                    serde_json::to_string(&crate::source_api::ApiDetail::Schedule {
+                        publications,
+                        html,
+                    })
+                    .expect("typed schedule detail"),
+                );
+            }
+            _ => {}
+        }
+    }
+    if let Some(source) = registry
+        .sources()
+        .iter()
+        .find(|source| source.family == "wrestling-post" && source.url == url)
+    {
+        let html = match read_page(reader, &registry, url, None, "text/html", cancel).await {
+            Ok(body) => body,
+            Err(error) => return failed(error),
+        };
+        let at = reader.observation_time();
+        let Some(links) = crate::wrestling_posts::discover(source, &html, at) else {
+            return error_message("parser-changed");
+        };
+        let mut posts = Vec::new();
+        let mut errors = Vec::new();
+        for link in links {
+            match read_page(reader, &registry, &link, None, "text/html", cancel).await {
+                Ok(body) => {
+                    if let Some(post) = crate::wrestling_posts::parse(source, &link, &body, at) {
+                        posts.push(post);
+                    } else if !body.contains("entry-content") || !body.contains("canonical") {
+                        errors.push(failure("parser-changed"));
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        let body = serde_json::to_string(&crate::source_api::ApiListing::WrestlingPosts { posts })
+            .expect("typed wrestling listing");
+        return if errors.is_empty() {
+            ReadOutcome::Complete(body)
+        } else {
+            ReadOutcome::Partial {
+                body,
+                failure: errors.remove(0),
+            }
+        };
+    }
+    if crate::wrestling_posts::allowed_url(url)
+        && let Some(source) = registry
+            .sources()
+            .iter()
+            .find(|source| source.family == "wrestling-post" && url.starts_with(&source.url))
+    {
+        let html = match read_page(reader, &registry, url, None, "text/html", cancel).await {
+            Ok(body) => body,
+            Err(error) => return failed(error),
+        };
+        return match crate::wrestling_posts::parse(source, url, &html, reader.observation_time()) {
+            Some(post) => ReadOutcome::Complete(
+                serde_json::to_string(&crate::source_api::ApiDetail::WrestlingPost { post })
+                    .expect("typed wrestling detail"),
+            ),
+            None => ReadOutcome::Complete(html),
+        };
+    }
+    if matches!(
+        url,
+        "https://buffstreams.ch/" | "https://iohit.st/" | "https://foxtrend.app/home"
+    ) {
+        let root = match read_page(reader, &registry, url, None, "text/html", cancel).await {
+            Ok(body) => body,
+            Err(error) => return failed(error),
+        };
+        let (base, category) = match url {
+            "https://buffstreams.ch/" => (url, "https://buffstreams.ch/WWE"),
+            "https://iohit.st/" => (url, "https://iohit.st/category/wrestling"),
+            _ => ("https://foxtrend.fyi/", "https://foxtrend.fyi/UFC"),
+        };
+        let declared = crate::html::HtmlDoc::parse(&root)
+            .select("a[href]")
+            .iter()
+            .any(|node| {
+                crate::html::attr(*node, "href")
+                    .and_then(|href| Url::parse(base).ok()?.join(href).ok())
+                    .is_some_and(|href| href.as_str() == category)
+            });
+        if declared {
+            return match read_page(reader, &registry, category, None, "text/html", cancel).await {
+                Ok(body) => {
+                    ReadOutcome::Complete(format!("{root}\n<div data-wwe-category>{body}</div>"))
+                }
+                Err(error) => ReadOutcome::Partial {
+                    body: root,
+                    failure: error,
+                },
+            };
+        }
+        return ReadOutcome::Complete(root);
+    }
+    if matches!(url, "https://nflstreams.org/" | crate::source_api::NFL_HOME) {
+        use crate::source_api::{NFL_CATALOG, NFL_LIVE, NFL_SCOREBOARD, NFL_SCORES, NflTeams};
+        let html = match read_page(reader, &registry, url, None, "text/html", cancel).await {
+            Ok(body) => body,
+            Err(error) => return failed(error),
+        };
+        let Some(teams) = crate::source_api::nfl_declarations(&html) else {
+            return ReadOutcome::Complete(html);
+        };
+        let endpoints = match &teams {
+            NflTeams::Page(_) => vec![NFL_LIVE, NFL_SCORES],
+            NflTeams::Catalog(url) => vec![NFL_CATALOG, NFL_SCOREBOARD, url.as_str()],
+        };
+        let settled = join_all(
+            endpoints
+                .iter()
+                .map(|url| read_page(reader, &registry, url, None, "application/json", cancel)),
+        )
+        .await;
+        if cancel.is_cancelled() {
+            return error_message("aborted");
+        }
+        let mut pages = Vec::new();
+        for page in settled {
+            match page {
+                Ok(page) => pages.push(page),
+                Err(error) => return failed(error),
+            }
+        }
+        let (Ok(catalog), Ok(scoreboard)) = (
+            serde_json::from_str(&pages[0]),
+            serde_json::from_str(&pages[1]),
+        ) else {
+            return error_message("parser-changed");
+        };
+        let teams = match teams {
+            NflTeams::Page(teams) => teams,
+            NflTeams::Catalog(_) => match serde_json::from_str(&pages[2]) {
+                Ok(teams) => teams,
+                Err(_) => return error_message("parser-changed"),
+            },
+        };
+        let body = serde_json::to_string(&crate::source_api::ApiListing::Nfl {
+            catalog,
+            teams,
+            scoreboard,
+        })
+        .expect("typed NFL listing");
+        if registry.get("nflstreams").is_none_or(|source| {
+            crate::source_api::parse_listing(source, &body, now_ms()).outcome
+                == ListingOutcome::ParserChanged
+        }) {
+            return error_message("parser-changed");
+        }
+        return ReadOutcome::Complete(body);
+    }
+    if registry
+        .sources()
+        .iter()
+        .any(|source| source.family == "vipbox" && source.url == url)
+    {
+        let html = match read_page(reader, &registry, url, None, "text/html", cancel).await {
+            Ok(body) => body,
+            Err(error) => return failed(error),
+        };
+        let Some(declaration) = crate::source_api::schedule_declaration(&html) else {
+            return ReadOutcome::Complete(html);
+        };
+        let Some(endpoint) = declaration.endpoint(url) else {
+            return error_message("parser-changed");
+        };
+        let body = match read_page(
+            reader,
+            &registry,
+            &endpoint,
+            Some(&RequestBody::Schedule(declaration.fetck_token)),
+            "application/json",
+            cancel,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(error) => return failed(error),
+        };
+        let schedule = match crate::source_api::Schedule::parse(&body) {
+            Ok(schedule) => schedule,
+            Err(error) => return error_message(error),
+        };
+        return ReadOutcome::Complete(
+            serde_json::to_string(&crate::source_api::ApiListing::Schedule {
+                listing_html: html,
+                schedule,
+            })
+            .expect("typed schedule listing"),
+        );
+    }
+    if url == crate::listing_json::PIRATECAT_LISTING {
+        let Some(mut dates) = crate::listing_json::piratecat_source_dates(now_ms()) else {
+            return error_message("invalid-clock");
+        };
+        if let Some(previous) = dates
+            .first()
+            .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+            .and_then(|date| date.pred_opt())
+            .map(|date| date.format("%Y-%m-%d").to_string())
+        {
+            let endpoint = crate::listing_json::piratecat_event_url(&previous);
+            let retained_live = state
+                .lock()
+                .catalogs
+                .get(&endpoint)
+                .is_some_and(|snapshot| {
+                    now_ms() - snapshot.at <= crate::pipeline::domain::GRACE_MS
+                        && crate::listing_json::piratecat_schedule(&snapshot.body).is_ok_and(
+                            |schedule| schedule.games.iter().any(|game| game.status == "in"),
+                        )
+                });
+            if retained_live {
+                dates.push(previous);
+            }
+        }
+        let reads = dates.iter().map(|date| {
+            let registry = registry.clone();
+            async move {
+                let endpoint = crate::listing_json::piratecat_event_url(date);
+                let body = read_page(
+                    reader,
+                    &registry,
+                    &endpoint,
+                    None,
+                    "application/json",
+                    cancel,
+                )
+                .await?;
+                let schedule = crate::listing_json::piratecat_schedule(&body).map_err(failure)?;
+                if schedule.date != *date {
+                    return Err(failure("parser-changed"));
+                }
+                Ok((endpoint, body))
+            }
+        });
+        let settled = join_all(reads).await;
+        if cancel.is_cancelled() {
+            return error_message("aborted");
+        }
+        let mut pages = Vec::new();
+        let mut errors = Vec::new();
+        state.lock().catalogs.retain(|key, snapshot| {
+            !key.starts_with(crate::listing_json::PIRATECAT_LISTING)
+                || now_ms() - snapshot.at <= 30 * 60_000
+        });
+        for result in settled {
+            match result {
+                Ok((endpoint, body)) => {
+                    state.lock().catalogs.insert(
+                        endpoint,
+                        CatalogSnapshot {
+                            body: body.clone(),
+                            at: now_ms(),
+                        },
+                    );
+                    pages.push(serde_json::from_str::<Value>(&body).expect("validated schedule"));
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        if cancel.is_cancelled() {
+            return error_message("aborted");
+        }
+        let body = json!(pages).to_string();
+        return if errors.is_empty() {
+            ReadOutcome::Complete(body)
+        } else if pages.is_empty() {
+            failed(errors.remove(0))
+        } else {
+            ReadOutcome::Partial {
+                body,
+                failure: errors.remove(0),
+            }
+        };
+    }
+    if url.starts_with("https://piratecat.store/api_schedule.php?action=get_schedule&date=")
+        && allowed_discovery_url(url, &registry)
+    {
+        return match catalog_or_read(reader, &registry, state, url, url, cancel).await {
+            Ok(body) => ReadOutcome::Complete(body),
+            Err(error) => failed(error),
+        };
+    }
     if let Some(slug) = crate::published::wordpress_slug(url) {
         let category_url = format!(
             "https://dudestream1.com/wp-json/wp/v2/categories?slug={slug}&_fields=id,slug,name"
@@ -727,12 +1618,15 @@ pub(crate) async fn read_html_with<R: PageReader>(
         let Some((_, _, source_id)) = crate::listing_json::streamcenter_event_identity(id) else {
             return error_message("unsupported-discovery-address");
         };
-        let event = match catalog_body(state, source_id).and_then(|body| {
-            crate::listing_json::select_streamcenter_event(&body, id).map_err(failure)
-        }) {
-            Ok(event) => event,
-            Err(error) => return failed(error),
+        let Some(source) = registry.get(source_id) else {
+            return error_message("unsupported-discovery-address");
         };
+        let event =
+            match catalog_event(reader, &registry, state, source_id, &source.url, id, cancel).await
+            {
+                Ok(event) => event,
+                Err(error) => return failed(error),
+            };
         let endpoint = format!("https://streamcenter.st/api/stream/iframe/{id}");
         let body = match read_page(
             reader,
@@ -750,12 +1644,12 @@ pub(crate) async fn read_html_with<R: PageReader>(
         let Ok(streams) = serde_json::from_str::<Value>(&body) else {
             return error_message("parser-changed");
         };
-        if !streams.as_array().is_some_and(|rows| rows.len() <= 24) {
+        if streams.as_array().is_none_or(|rows| rows.len() > 24) {
             return error_message("parser-changed");
         }
-        return ReadOutcome::Complete(json!({"event":event,"streams":streams}).to_string());
+        return ReadOutcome::Complete(format!(r#"{{"event":{event},"streams":{streams}}}"#));
     }
-    if url == "https://bestfreestreaming.app/api/xhr" {
+    if url == SPORTSFEED24_CATALOG {
         let names = [
             "", "NFL", "NBA", "NHL", "MLB", "F1", "motogp", "UFC", "Boxing",
         ];
@@ -771,7 +1665,7 @@ pub(crate) async fn read_html_with<R: PageReader>(
                     reader,
                     &registry,
                     url,
-                    Some(&body),
+                    Some(&RequestBody::Json(body)),
                     "application/json",
                     cancel,
                 )
@@ -815,9 +1709,43 @@ pub(crate) async fn read_html_with<R: PageReader>(
             ReadOutcome::Partial { body, failure }
         };
     }
-    if url == "https://streamed.pk/api/matches/all"
-        || url == "https://streamed.st/api/matches/all"
-        || url == "https://api.kultsport.com/api/matches/all"
+    if url == crate::listing_json::SPORTSBITE_MATCHES {
+        use crate::listing_json::{SPORTSBITE_BOARD, SportsbitePages};
+        let (matches, board) = tokio::join!(
+            biased;
+            read_page(reader, &registry, url, None, "application/json", cancel),
+            read_page(reader, &registry, SPORTSBITE_BOARD, None, "application/json", cancel),
+        );
+        if cancel.is_cancelled() {
+            return error_message("aborted");
+        }
+        return match (matches, board) {
+            (Ok(matches), Ok(board)) => ReadOutcome::Complete(
+                serde_json::to_string(&SportsbitePages { matches, board })
+                    .expect("catalog strings"),
+            ),
+            (Ok(body), Err(failure)) | (Err(failure), Ok(body)) => {
+                ReadOutcome::Partial { body, failure }
+            }
+            (Err(first), Err(second)) => failed(if first.retry_after_ms >= second.retry_after_ms {
+                first
+            } else {
+                second
+            }),
+        };
+    }
+    if let Some((source, id)) = crate::embed_catalog::detail(url)
+        && let Some(endpoint) = crate::embed_catalog::endpoint(source)
+    {
+        return match catalog_event(reader, &registry, state, source, endpoint, id, cancel).await {
+            Ok(body) => ReadOutcome::Complete(body),
+            Err(error) => failed(error),
+        };
+    }
+    if matches!(
+        url,
+        crate::embed_catalog::ROCKY | crate::embed_catalog::FREE
+    ) || url == LIVESPORTPRO_CATALOG
         || url == "https://sportsbite.org/matches"
     {
         return match read_page(reader, &registry, url, None, "application/json", cancel).await {
@@ -825,56 +1753,47 @@ pub(crate) async fn read_html_with<R: PageReader>(
             Err(error) => failed(error),
         };
     }
-    if let Some(id) = url.strip_prefix("https://streamed.pk/watch/") {
-        return match catalog_body(state, "sportsupa").and_then(|body| {
-            crate::listing_json::select_streamed_event(&body, "sportsupa", id).map_err(failure)
-        }) {
-            Ok(body) => ReadOutcome::Complete(body),
-            Err(error) => failed(error),
-        };
-    }
-    if let Some(id) = url.strip_prefix("https://streamed.st/watch/") {
-        return match catalog_body(state, "streamed").and_then(|body| {
-            crate::listing_json::select_streamed_event(&body, "streamed", id).map_err(failure)
-        }) {
-            Ok(body) => ReadOutcome::Complete(body),
-            Err(error) => failed(error),
-        };
-    }
     if let Some(id) = url.strip_prefix("https://api.kultsport.com/api/matches/all#") {
-        return match catalog_body(state, "livesportpro").and_then(|body| {
-            crate::listing_json::select_streamed_event(&body, "livesportpro", id).map_err(failure)
-        }) {
+        return match catalog_event(
+            reader,
+            &registry,
+            state,
+            "livesportpro",
+            LIVESPORTPRO_CATALOG,
+            id,
+            cancel,
+        )
+        .await
+        {
             Ok(body) => ReadOutcome::Complete(body),
             Err(error) => failed(error),
         };
     }
-    if let Some(id) = url.strip_prefix("https://sportsbite.org/event/") {
-        return match catalog_body(state, "sportsbite").and_then(|body| {
-            crate::listing_json::select_sportsbite_event(&body, id).map_err(failure)
-        }) {
-            Ok(body) => ReadOutcome::Complete(body),
-            Err(error) => failed(error),
-        };
-    }
-    if url.starts_with("https://sportsfeed24.st/fixture/") && allowed_discovery_url(url, &registry)
+    if let Some(id) = url
+        .strip_prefix("https://sportsbite.org/event/")
+        .or_else(|| url.strip_prefix("https://sportsbite.org/watch/"))
+        .filter(|id| crate::listing_json::sportsbite_event_url(id).as_deref() == Some(url))
     {
-        let event = {
-            let state = state.lock();
-            state.sportsfeed_events.get(url).and_then(|event| {
-                (now_ms() - event.at <= 30 * 60_000)
-                    .then(|| (event.team_a.clone(), event.team_b.clone()))
-            })
+        let (key, endpoint) = if id.starts_with("ppv-") {
+            (
+                crate::listing_json::SPORTSBITE_BOARD,
+                crate::listing_json::SPORTSBITE_BOARD,
+            )
+        } else {
+            ("sportsbite", crate::listing_json::SPORTSBITE_MATCHES)
         };
-        let Some((team_a, team_b)) = event else {
-            return error_message("catalog-expired");
+        return match catalog_event(reader, &registry, state, key, endpoint, id, cancel).await {
+            Ok(body) => ReadOutcome::Complete(body),
+            Err(error) => failed(error),
         };
+    }
+    if let Some([team_a, team_b]) = crate::event_policy::sportsfeed_teams(url) {
         let body = json!({"teamA":team_a,"teamB":team_b}).to_string();
         return match read_page(
             reader,
             &registry,
             "https://bestfreestreaming.app/api/xrhs",
-            Some(&body),
+            Some(&RequestBody::Json(body)),
             "application/json",
             cancel,
         )
@@ -1028,29 +1947,38 @@ pub(crate) async fn read_html_with<R: PageReader>(
             ReadOutcome::Partial { body, failure }
         };
     }
-    let accept = if matches!(
-        url,
-        "https://api-backups.handleapi.win/matches/sport/american-football"
-            | "https://api-backups.handleapi.win/matches/sport/basketball"
-            | "https://api-backups.handleapi.win/matches/sport/hockey"
-            | "https://api-backups.handleapi.win/matches/sport/baseball"
-            | "https://api.ppv.st/api/streams"
-    ) || url == SWAC_CATALOG_URL
-        || matches!(
-            url,
-            "https://streamcenter.st/api/matches/football"
-                | "https://streamcenter.st/api/matches/basketball"
-                | "https://streamcenter.st/api/matches/hockey"
-                | "https://streamcenter.st/api/matches/baseball"
-        ) {
+    let accept = if shared_catalog_url(url) || url == SWAC_CATALOG_URL {
         "application/json"
     } else {
         "text/html"
     };
-    match read_page(reader, &registry, url, None, accept, cancel).await {
-        Ok(body) => ReadOutcome::Complete(body),
-        Err(error) => failed(error),
+    let html = match read_page(reader, &registry, url, None, accept, cancel).await {
+        Ok(body) => body,
+        Err(error) => return failed(error),
+    };
+    if let Some(form) = crate::source_api::livetv_form(url, &html) {
+        let feed = match read_page(
+            reader,
+            &registry,
+            "https://livetv.sx/ajax/renewlinks.php",
+            Some(&RequestBody::Form(form)),
+            "text/html",
+            cancel,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(error) => return failed(error),
+        };
+        if !feed.trim_start().starts_with('<') {
+            return error_message("parser-changed");
+        }
+        return ReadOutcome::Complete(
+            serde_json::to_string(&crate::source_api::ApiDetail::LiveTv { html, feed })
+                .expect("typed LiveTV feed"),
+        );
     }
+    ReadOutcome::Complete(html)
 }
 
 fn get_method() -> String {
@@ -1072,6 +2000,8 @@ pub struct FixtureChunk {
 #[serde(rename_all = "camelCase")]
 pub struct FixtureScript {
     pub url: String,
+    #[serde(default)]
+    pub clock_ms: Option<i64>,
     #[serde(default = "get_method")]
     pub method: String,
     #[serde(default)]
@@ -1110,12 +2040,14 @@ enum FixtureReply {
 type FixtureKey = (String, String, Option<String>);
 type FixtureResponses = HashMap<FixtureKey, VecDeque<FixtureReply>>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct FixtureTransport {
-    responses: Mutex<FixtureResponses>,
-    requests: Mutex<Vec<FixtureRequest>>,
-    cancels: Mutex<Vec<String>>,
-    gates: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    clock_ms: Arc<Mutex<Option<i64>>>,
+    resources: Arc<RequestResources>,
+    responses: Arc<Mutex<FixtureResponses>>,
+    requests: Arc<Mutex<Vec<FixtureRequest>>>,
+    cancels: Arc<Mutex<Vec<String>>>,
+    gates: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
 }
 
 impl FixtureTransport {
@@ -1147,6 +2079,9 @@ impl FixtureTransport {
             return Err(CollectorError::InvalidInput(
                 "invalid fixture method".into(),
             ));
+        }
+        if let Some(at) = script.clock_ms {
+            *self.clock_ms.lock() = Some(at);
         }
         let key = (
             script.method.clone(),
@@ -1192,10 +2127,17 @@ impl FixtureTransport {
 }
 
 impl PageReader for FixtureTransport {
-    async fn request(
+    fn observation_time(&self) -> i64 {
+        self.clock_ms.lock().unwrap_or_else(now_ms)
+    }
+    fn resources(&self) -> &Arc<RequestResources> {
+        &self.resources
+    }
+
+    async fn request_wire(
         &self,
         url: &str,
-        body: Option<&str>,
+        body: Option<&RequestBody>,
         accept: &str,
         cancel: &CancellationToken,
     ) -> Result<PageResponse, FetchFailure> {
@@ -1203,14 +2145,18 @@ impl PageReader for FixtureTransport {
         self.requests.lock().push(FixtureRequest {
             method: method.into(),
             url: url.into(),
-            body: body.map(str::to_string),
+            body: body.map(|body| body.text().to_string()),
             accept: accept.into(),
         });
         self.pause(url, 0, cancel).await?;
         let reply = self
             .responses
             .lock()
-            .get_mut(&(method.into(), url.into(), body.map(str::to_string)))
+            .get_mut(&(
+                method.into(),
+                url.into(),
+                body.map(|body| body.text().to_string()),
+            ))
             .and_then(VecDeque::pop_front)
             .ok_or_else(|| failure("fixture-missing"))?;
         match reply {
@@ -1295,16 +2241,29 @@ impl HttpBackend {
 }
 
 impl PageReader for HttpBackend {
-    async fn request(
+    fn observation_time(&self) -> i64 {
+        match self {
+            Self::Native(reader) => reader.observation_time(),
+            Self::Fixture(reader) => reader.observation_time(),
+        }
+    }
+    fn resources(&self) -> &Arc<RequestResources> {
+        match self {
+            Self::Native(native) => native.resources(),
+            Self::Fixture(fixture) => fixture.resources(),
+        }
+    }
+
+    async fn request_wire(
         &self,
         url: &str,
-        body: Option<&str>,
+        body: Option<&RequestBody>,
         accept: &str,
         cancel: &CancellationToken,
     ) -> Result<PageResponse, FetchFailure> {
         match self {
-            Self::Native(native) => native.request(url, body, accept, cancel).await,
-            Self::Fixture(fixture) => fixture.request(url, body, accept, cancel).await,
+            Self::Native(native) => native.request_wire(url, body, accept, cancel).await,
+            Self::Fixture(fixture) => fixture.request_wire(url, body, accept, cancel).await,
         }
     }
 }
@@ -1314,6 +2273,450 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    fn gated_page(url: &str, gate: &str) -> FixtureScript {
+        FixtureScript {
+            url: url.into(),
+            clock_ms: None,
+            method: "GET".into(),
+            request_body: None,
+            status: 200,
+            headers: HashMap::new(),
+            body: Some("page".into()),
+            chunks: None,
+            delay_ms: 0,
+            pending: false,
+            gate: Some(gate.into()),
+            failure: None,
+        }
+    }
+
+    async fn wait_for_requests(transport: &FixtureTransport, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transport.requests().len() < count {
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..64 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn network_budget_limits_actual_origin_reads_without_blocking_other_origins() {
+        let backend = Arc::new(HttpBackend::new(true).unwrap());
+        let fixture = backend.fixture().unwrap();
+        let cancel = CancellationToken::new();
+        let mut reads = Vec::new();
+        for index in 0..24 {
+            let url = format!("https://busy.example/{index}");
+            fixture.enqueue_script(gated_page(&url, "busy")).unwrap();
+            let reader = backend.clone();
+            let token = cancel.clone();
+            reads.push(tokio::spawn(async move {
+                reader.request(&url, None, "text/html", &token).await
+            }));
+        }
+        wait_for_requests(fixture, 6).await;
+        let reader = backend.clone();
+        let token = cancel.clone();
+        fixture
+            .enqueue_script(gated_page("https://other.example/page", "other"))
+            .unwrap();
+        reads.push(tokio::spawn(async move {
+            reader
+                .request("https://other.example/page", None, "text/html", &token)
+                .await
+        }));
+        wait_for_requests(fixture, 7).await;
+        let requests = fixture.requests();
+        cancel.cancel();
+        for read in reads {
+            assert_eq!(read.await.unwrap().err().unwrap().message, "aborted");
+        }
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|read| read.url.starts_with("https://busy.example/"))
+                .count(),
+            6
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|read| read.url == "https://other.example/page")
+        );
+    }
+
+    #[tokio::test]
+    async fn network_budget_limits_total_wire_reads_and_releases_cancelled_work() {
+        let backend = Arc::new(HttpBackend::new(true).unwrap());
+        let fixture = backend.fixture().unwrap();
+        let cancel = CancellationToken::new();
+        let mut reads = Vec::new();
+        for index in 0..24 {
+            let url = format!("https://origin{index}.example/page");
+            fixture.enqueue_script(gated_page(&url, "all")).unwrap();
+            let reader = backend.clone();
+            let token = cancel.clone();
+            reads.push(tokio::spawn(async move {
+                reader.request(&url, None, "text/html", &token).await
+            }));
+        }
+        wait_for_requests(fixture, 16).await;
+        let admitted = fixture.requests().len();
+        cancel.cancel();
+        for read in reads {
+            assert_eq!(read.await.unwrap().err().unwrap().message, "aborted");
+        }
+        fixture.enqueue(
+            "https://fresh.example/page",
+            None,
+            Ok(PageResponse {
+                status: 200,
+                location: None,
+                retry_after: None,
+                body: Some(b"fresh".to_vec()),
+            }),
+        );
+        let response = backend
+            .request(
+                "https://fresh.example/page",
+                None,
+                "text/html",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.body, Some(b"fresh".to_vec()));
+        assert_eq!(admitted, 16);
+        assert_eq!(fixture.requests().len(), 17);
+    }
+
+    #[tokio::test]
+    async fn interrupted_catalog_reads_retry_only_the_missing_category_once() {
+        let transport = FixtureTransport::default();
+        let cancel = CancellationToken::new();
+        let sportsfeed = "https://bestfreestreaming.app/api/xhr";
+        let nba = RequestBody::Json(r#"{"categoryName":"NBA"}"#.into());
+        let nhl = RequestBody::Json(r#"{"categoryName":"NHL"}"#.into());
+        let completed = || {
+            Ok(PageResponse {
+                status: 200,
+                body: Some(b"[]".to_vec()),
+                location: None,
+                retry_after: None,
+            })
+        };
+        transport.enqueue(sportsfeed, Some(nba.text()), completed());
+        transport.enqueue(sportsfeed, Some(nhl.text()), Err(failure("fetch failed")));
+        transport.enqueue(sportsfeed, Some(nhl.text()), completed());
+        let (a, b) = tokio::join!(
+            transport.request(sportsfeed, Some(&nba), "application/json", &cancel),
+            transport.request(sportsfeed, Some(&nhl), "application/json", &cancel),
+        );
+        assert_eq!(a.unwrap().status, 200);
+        assert_eq!(b.unwrap().status, 200);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.body.as_deref() == Some(nba.text()))
+                .count(),
+            1
+        );
+
+        let url = "https://api.kultsport.com/api/matches/all";
+        for _ in 0..2 {
+            transport.enqueue(url, None, Err(failure("fetch failed")));
+        }
+        transport.enqueue(url, None, completed());
+        let result = transport
+            .request(url, None, "application/json", &cancel)
+            .await;
+        assert_eq!(result.err().unwrap().message, "fetch failed");
+        assert_eq!(transport.requests().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn collector_does_not_repeat_backoffs_timeouts_or_unknown_posts() {
+        let transport = FixtureTransport::default();
+        let cancel = CancellationToken::new();
+        let url = "https://api.kultsport.com/api/matches/all";
+        transport.enqueue(
+            url,
+            None,
+            Ok(PageResponse {
+                status: 429,
+                location: None,
+                retry_after: Some("30".into()),
+                body: None,
+            }),
+        );
+        let page = transport
+            .request(url, None, "application/json", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(page.retry_after.as_deref(), Some("30"));
+        transport.enqueue(url, None, Err(failure("timed out")));
+        assert_eq!(
+            transport
+                .request(url, None, "application/json", &cancel)
+                .await
+                .err()
+                .unwrap()
+                .message,
+            "timed out"
+        );
+        let post = RequestBody::Form("a=1".into());
+        transport.enqueue(url, Some(post.text()), Err(failure("fetch failed")));
+        assert_eq!(
+            transport
+                .request(url, Some(&post), "application/json", &cancel)
+                .await
+                .err()
+                .unwrap()
+                .message,
+            "fetch failed"
+        );
+        assert_eq!(transport.requests().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn overlapping_catalog_reads_share_only_the_in_flight_response() {
+        let backend = Arc::new(HttpBackend::new(true).unwrap());
+        let fixture = backend.fixture().unwrap();
+        let url = "https://api.ppv.st/api/streams";
+        fixture.enqueue_script(gated_page(url, "catalog")).unwrap();
+        let reader = backend.clone();
+        let first = tokio::spawn(async move {
+            reader
+                .request(url, None, "application/json", &CancellationToken::new())
+                .await
+        });
+        wait_for_requests(fixture, 1).await;
+        let reader = backend.clone();
+        let second = tokio::spawn(async move {
+            reader
+                .request(url, None, "application/json", &CancellationToken::new())
+                .await
+        });
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        fixture.release_gate("catalog");
+        let first = first.await.unwrap().map(|page| page.body);
+        let second = second.await.unwrap().map(|page| page.body);
+        fixture.enqueue(
+            url,
+            None,
+            Ok(PageResponse {
+                status: 200,
+                location: None,
+                retry_after: None,
+                body: Some(b"changed".to_vec()),
+            }),
+        );
+        let fresh = backend
+            .request(url, None, "application/json", &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(first, Ok(Some(b"page".to_vec())));
+        assert_eq!(second, Ok(Some(b"page".to_vec())));
+        assert_eq!(fresh.body, Some(b"changed".to_vec()));
+        assert_eq!(fixture.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_catalog_leader_does_not_cancel_another_waiter() {
+        let backend = Arc::new(HttpBackend::new(true).unwrap());
+        let fixture = backend.fixture().unwrap();
+        let url = crate::listing_json::TVAPP_CATALOG;
+        fixture.enqueue_script(gated_page(url, "catalog")).unwrap();
+        let cancelled = CancellationToken::new();
+        let token = cancelled.clone();
+        let reader = backend.clone();
+        let first =
+            tokio::spawn(
+                async move { reader.request(url, None, "application/json", &token).await },
+            );
+        wait_for_requests(fixture, 1).await;
+        let reader = backend.clone();
+        let second = tokio::spawn(async move {
+            reader
+                .request(url, None, "application/json", &CancellationToken::new())
+                .await
+        });
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        cancelled.cancel();
+        let first = first.await.unwrap().err().unwrap();
+        fixture.release_gate("catalog");
+        let second = second.await.unwrap().map(|page| page.body);
+        assert_eq!(first.message, "aborted");
+        assert_eq!(second, Ok(Some(b"page".to_vec())));
+        assert_eq!(fixture.requests().len(), 1);
+        assert!(fixture.cancels().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelling_every_catalog_waiter_aborts_wire_work_and_allows_a_fresh_read() {
+        let backend = Arc::new(HttpBackend::new(true).unwrap());
+        let fixture = backend.fixture().unwrap();
+        let url = "https://api.ppv.st/api/streams";
+        fixture
+            .enqueue_script(gated_page(url, "cancelled"))
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let reader = backend.clone();
+        let first =
+            tokio::spawn(
+                async move { reader.request(url, None, "application/json", &token).await },
+            );
+        wait_for_requests(fixture, 1).await;
+        let token = cancel.clone();
+        let reader = backend.clone();
+        let second =
+            tokio::spawn(
+                async move { reader.request(url, None, "application/json", &token).await },
+            );
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        cancel.cancel();
+        assert_eq!(first.await.unwrap().err().unwrap().message, "aborted");
+        assert_eq!(second.await.unwrap().err().unwrap().message, "aborted");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while fixture.cancels().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        fixture.enqueue(
+            url,
+            None,
+            Ok(PageResponse {
+                status: 429,
+                location: None,
+                retry_after: Some("5".into()),
+                body: None,
+            }),
+        );
+        let fresh = backend
+            .request(url, None, "application/json", &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!((fresh.status, fresh.retry_after), (429, Some("5".into())));
+        assert_eq!(fixture.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn nested_category_reads_use_the_same_destination_budget() {
+        let collector = crate::Collector::new(
+            include_str!("../../../lib/football/source-registry.json").into(),
+            Some(true),
+        )
+        .unwrap();
+        let fixture = collector.http.fixture().unwrap();
+        for path in [
+            "nfl/livestreams3",
+            "cfb/livestreams2",
+            "nba/livestreams3",
+            "nhl/livestreams3",
+            "mlb/livestreams2",
+            "f1/livestreams2",
+        ] {
+            let mut script = gated_page(&format!("https://isportsurge.ws/{path}"), "categories");
+            script.body = Some(format!("<html><body><p>{path}</p></body></html>"));
+            fixture.enqueue_script(script).unwrap();
+        }
+        let mut reads = Vec::new();
+        for _ in 0..2 {
+            let backend = collector.http.clone();
+            let state = collector.state.clone();
+            reads.push(tokio::spawn(async move {
+                read_html_with(
+                    &backend,
+                    &state,
+                    "https://isportsurge.ws/index6",
+                    &CancellationToken::new(),
+                )
+                .await
+            }));
+        }
+        wait_for_requests(fixture, 6).await;
+        let extra = "https://isportsurge.ws/";
+        fixture
+            .enqueue_script(gated_page(extra, "categories"))
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let read = collector.http.request(extra, None, "text/html", &cancel);
+        tokio::pin!(read);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        tokio::task::yield_now().await;
+        assert_eq!(fixture.requests().len(), 6);
+        fixture.release_gate("categories");
+        for read in reads {
+            let ReadOutcome::Complete(body) = read.await.unwrap() else {
+                panic!("category collection failed");
+            };
+            assert_eq!(
+                body,
+                "<main><p>nfl/livestreams3</p><p>cfb/livestreams2</p><p>nba/livestreams3</p><p>nhl/livestreams3</p><p>mlb/livestreams2</p><p>f1/livestreams2</p></main>"
+            );
+        }
+        assert_eq!(
+            read.await.unwrap().body.as_deref(),
+            Some(b"page".as_slice())
+        );
+        assert_eq!(fixture.requests().len(), 7);
+    }
+
+    #[tokio::test]
+    async fn admission_wait_does_not_consume_the_wire_deadline() {
+        let backend = Arc::new(HttpBackend::new(true).unwrap());
+        let url = "https://ms.buffstream.io/cfb-streams-live-26";
+        let token = CancellationToken::new();
+        let mut held = Vec::new();
+        for _ in 0..6 {
+            held.push(backend.resources().acquire(url, &token).await.unwrap());
+        }
+        backend.fixture().unwrap().enqueue(
+            url,
+            None,
+            Ok(PageResponse {
+                status: 200,
+                location: None,
+                retry_after: None,
+                body: Some(b"fresh".to_vec()),
+            }),
+        );
+        let reader = backend.clone();
+        let read = tokio::spawn(async move {
+            let registry =
+                SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                    .unwrap();
+            read_page(
+                &*reader,
+                &registry,
+                url,
+                None,
+                "text/html",
+                &CancellationToken::new(),
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(10_100)).await;
+        drop(held);
+        assert_eq!(read.await.unwrap(), Ok("fresh".into()));
+        assert_eq!(backend.fixture().unwrap().requests().len(), 1);
+    }
 
     fn gzip(body: &[u8]) -> Vec<u8> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1369,6 +2772,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_post_requests_preserve_form_encoding_and_public_schedule_headers() {
+        for (body, content_type, token) in [
+            (
+                RequestBody::Form("eid=572367416&lng=en".into()),
+                Some("application/x-www-form-urlencoded"),
+                None,
+            ),
+            (
+                RequestBody::Schedule("fixture-public-page-token".into()),
+                None,
+                Some("fixture-public-page-token"),
+            ),
+            (
+                RequestBody::Json("{}".into()),
+                Some("application/json"),
+                None,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+            let expected_body = body.text().to_string();
+            let length = expected_body.len();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut block = [0_u8; 1024];
+                loop {
+                    let read = socket.read(&mut block).unwrap();
+                    assert!(read > 0);
+                    request.extend_from_slice(&block[..read]);
+                    assert!(request.len() <= 8192);
+                    if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n")
+                        && request.len() >= end + 4 + length
+                    {
+                        break;
+                    }
+                }
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .unwrap();
+                String::from_utf8(request).unwrap()
+            });
+            let reader = ReqwestTransport::new().unwrap();
+            let response = reader
+                .request(
+                    &url,
+                    Some(&body),
+                    "application/json",
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status, 200);
+            let request = server.join().unwrap();
+            let (headers, actual_body) = request.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("POST /fixture HTTP/1.1\r\n"));
+            assert_eq!(actual_body, expected_body);
+            let headers = headers.to_ascii_lowercase();
+            match content_type {
+                Some(content_type) => {
+                    assert!(headers.contains(&format!("content-type: {content_type}")))
+                }
+                None => assert!(!headers.contains("content-type:")),
+            }
+            match token {
+                Some(token) => assert!(headers.contains(&format!("fetch-token: {token}"))),
+                None => assert!(!headers.contains("fetch-token:")),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn native_transport_decodes_compressed_body_before_enforcing_page_cap() {
         let reader = ReqwestTransport::new().unwrap();
         let small = b"collector decoded page";
@@ -1416,14 +2896,206 @@ mod tests {
             &registry
         ));
         assert!(allowed_discovery_url(
-            "https://streamed.st/watch/event_123",
+            "https://api.kultsport.com/api/matches/all#event_123",
             &registry
         ));
         assert!(!allowed_discovery_url(
-            "https://streamed.st/other",
+            "https://api.kultsport.com/other",
+            &registry
+        ));
+        for path in [
+            "/formula1-streams/",
+            "/motogp-streams/",
+            "/boxing-live-streams",
+            "/Jake-Paul-vs-Cedric-Doumbe/80761",
+        ] {
+            assert!(
+                allowed_discovery_url(&format!("https://www.sportsurge.casa{path}"), &registry),
+                "{path}"
+            );
+        }
+        for path in [
+            "/nfl",
+            "/nba-streams",
+            "/boxing-live-streams/",
+            "/formula1-streams",
+        ] {
+            assert!(
+                !allowed_discovery_url(&format!("https://www.sportsurge.casa{path}"), &registry),
+                "{path}"
+            );
+        }
+        assert!(!allowed_discovery_url(
+            "https://sportsurge.casa/boxing-live-streams",
             &registry
         ));
         assert!(!allowed_discovery_url("https://example.com/", &registry));
+        for path in [
+            "/update/nfl",
+            "/update/f1",
+            "/game/m-buffalo-bills-vs-new-york-jets-1115",
+        ] {
+            assert!(
+                allowed_discovery_url(&format!("https://methstreams.ch{path}"), &registry),
+                "{path}"
+            );
+        }
+        for path in [
+            "/",
+            "/update/soccer",
+            "/game/nfl-network-m",
+            "/blog/",
+            "/update/nfl?x=1",
+        ] {
+            assert!(
+                !allowed_discovery_url(&format!("https://methstreams.ch{path}"), &registry),
+                "{path}"
+            );
+        }
+        assert!(!allowed_discovery_url("https://mlbbite.org/NFL", &registry));
+        assert!(allowed_discovery_url("https://foxtrend.fyi/F1", &registry));
+        for retired in [
+            "https://foxtrend.app/Motor-Sports",
+            "https://foxtrend.fyi/F1?x=1",
+            "https://foxtrend.fyi/Darts",
+        ] {
+            assert!(!allowed_discovery_url(retired, &registry), "{retired}");
+        }
+        assert!(shared_catalog_url(crate::listing_json::TVAPP_CATALOG));
+        assert!(shared_catalog_url("https://www.sportsurge.casa/"));
+        for allowed in [
+            crate::listing_json::TVAPP_CATALOG,
+            "https://tvapp1.pk/watch/32003",
+        ] {
+            assert!(allowed_discovery_url(allowed, &registry), "{allowed}");
+        }
+        for rejected in [
+            "https://tvapp1.pk/api/matches.json?all=1",
+            "https://tvapp1.pk/api/streams.json",
+            "https://tvapp1.pk/nfl-streams",
+            "https://api-backups.handleapi.win/matches/sport/american-football",
+        ] {
+            assert!(!allowed_discovery_url(rejected, &registry), "{rejected}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nbabite_follows_its_numbered_catalog_landing_page() {
+        let registry =
+            SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                .unwrap();
+        let transport = FixtureTransport::default();
+        let url = "https://nbabite.vg/";
+        transport.enqueue(
+            url,
+            None,
+            Ok(PageResponse {
+                status: 302,
+                location: Some("/1".into()),
+                retry_after: None,
+                body: None,
+            }),
+        );
+        transport.enqueue(
+            "https://nbabite.vg/1",
+            None,
+            Ok(PageResponse {
+                status: 200,
+                location: None,
+                retry_after: None,
+                body: Some(b"schedule".to_vec()),
+            }),
+        );
+        let result = read_page(
+            &transport,
+            &registry,
+            url,
+            None,
+            "text/html",
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(result.unwrap(), "schedule");
+        for path in ["/1?target=other", "/1/other", "/account", "/00001"] {
+            assert!(!allowed_discovery_url(
+                &format!("https://nbabite.vg{path}"),
+                &registry
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn event_aliases_share_only_in_flight_downloads_and_cancel_independently() {
+        let transport = FixtureTransport::default();
+        let url = "https://ms.buffstream.io/cfb-streams/montana-state-live-stream";
+        for (gate, body) in [(Some("game"), "first"), (None, "fresh")] {
+            transport
+                .enqueue_script(
+                    serde_json::from_value(json!({
+                        "url": url, "gate": gate, "body": body
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+
+        let first = CancellationToken::new();
+        let second = CancellationToken::new();
+        let (cancelled, sibling, _) = tokio::join!(
+            biased;
+            transport.request(url, None, "text/html", &first),
+            transport.request(url, None, "text/html", &second),
+            async {
+                while transport.requests().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                first.cancel();
+                transport.release_gate("game");
+            }
+        );
+        assert_eq!(cancelled.err().unwrap().message, "aborted");
+        assert_eq!(transport.requests().len(), 1);
+        assert_eq!(sibling.unwrap().body.as_deref(), Some(b"first".as_slice()));
+        let next = transport
+            .request(url, None, "text/html", &second)
+            .await
+            .unwrap();
+        assert_eq!(next.body.as_deref(), Some(b"fresh".as_slice()));
+        assert_eq!(transport.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cross_host_redirect_reports_a_moved_source() {
+        let registry =
+            SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                .unwrap();
+        let transport = FixtureTransport::default();
+        let url = "https://ms.buffstream.io/cfb-streams-live-26";
+        transport.enqueue(
+            url,
+            None,
+            Ok(PageResponse {
+                status: 301,
+                location: Some("https://ms.buffstream.example/cfb-streams-live-26".into()),
+                retry_after: None,
+                body: None,
+            }),
+        );
+        let failure = read_page(
+            &transport,
+            &registry,
+            url,
+            None,
+            "text/html",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.message, "source-moved");
+        assert_eq!(
+            crate::pipeline::domain::source_failure(&failure.message),
+            crate::pipeline::model::SourceFailure::SourceMoved
+        );
     }
 
     #[tokio::test]
@@ -1568,6 +3240,7 @@ mod tests {
         transport
             .enqueue_script(FixtureScript {
                 url: url.into(),
+                clock_ms: None,
                 method: "GET".into(),
                 request_body: None,
                 status: 200,

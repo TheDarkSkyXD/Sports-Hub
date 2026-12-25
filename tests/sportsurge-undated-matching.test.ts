@@ -192,7 +192,7 @@ test('undated Sportsurge matching rejects ambiguity, contextual aliases, wrong l
   const contextualGame = { ...games[3], id: 'ncaaf-contextual',
     away: team('Southern Miss Golden Eagles', 'espn:ncaaf:2572'),
     home: team('Troy Trojans', 'espn:ncaaf:2653') };
-  const contextual = { ...original, teams: ['Southern Miss', 'Troy'] as [string, string] };
+  const contextual = { ...original, title:'Southern Miss vs Troy', teams: ['Southern Miss', 'Troy'] as [string, string] };
   const contextualRaw = createObservationMatcher([contextualGame])(contextual, now);
   assert.equal(contextualRaw.kind, 'unmatched');
   if (contextualRaw.kind === 'unmatched') assert.equal(contextualRaw.reason, 'unverified-contextual-kickoff');

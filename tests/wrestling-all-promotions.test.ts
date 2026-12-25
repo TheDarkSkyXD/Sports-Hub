@@ -80,11 +80,12 @@ test('all four wrestling partitions read PPV once through a shared cache and mat
 
 test('canceling one wrestling partition preserves the shared read for another partition',async()=>{
   const fixture=createFixtureSchedule();
-  for(const source of SOURCES.filter(row=>['ppv','streamed','livesportpro'].includes(row.id)))fixture.enqueueFixture({url:source.url,gate:'listing',...(source.id==='ppv'?{body:ppv}:{failure:{message:'offline'}})});
+  for(const source of SOURCES.filter(row=>['ppv','livesportpro'].includes(row.id)))fixture.enqueueFixture({url:source.url,gate:'listing',...(source.id==='ppv'?{body:ppv}:{failure:{message:'offline'}})});
   const canceled=new AbortController();
   const a=fixture.readSchedule(partition('aew'),now,canceled.signal);
   const b=fixture.readSchedule(partition('wrestling'),now,new AbortController().signal);
-  await waitForSchedule(()=>fixture.fixtureRequests().length===3);
+  const sharedUrls=new Set(SOURCES.filter(row=>['ppv','livesportpro'].includes(row.id)).map(row=>row.url));
+  await waitForSchedule(()=>fixture.fixtureRequests().filter(row=>sharedUrls.has(row.url)).length===sharedUrls.size);
   canceled.abort();
   await assert.rejects(a,{name:'AbortError'});
   assert.deepEqual(fixture.fixtureCancels(),[]);

@@ -9,7 +9,7 @@ import ffmpeg from 'ffmpeg-static';
 import { _electron as electron } from 'playwright';
 import { prepareDevelopmentElectron } from '../scripts/electron-runtime.mjs';
 import { roomSources } from '../lib/football/domain/source-inventory.ts';
-import { SourcesSnapshotSchema } from '../lib/football/shared.ts';
+import { FeedHealthSchema, PlaybackSchema, SourcesSnapshotSchema } from '../lib/football/shared.ts';
 
 const appRoot = path.resolve(process.env.ROOM_APP_ROOT || process.cwd());
 const temporary = path.join(os.tmpdir(), `sunday-room-autoplay-${randomUUID()}`);
@@ -39,6 +39,18 @@ const candidates = gameId => [0, 1].map(index => ({
   sourceIds: ['fixture'], observedAt: Date.now(),
   availability: { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: Date.now() },
 }));
+const availableHealth = FeedHealthSchema.parse({
+  counts: { available: 2, waiting: 0, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'available', count: 2 }, nextRetryAt: null,
+});
+const activeHealth = FeedHealthSchema.parse({
+  counts: { available: 0, waiting: 0, queued: 0, active: 1, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'active', count: 1 }, nextRetryAt: null,
+});
+const emptyHealth = FeedHealthSchema.parse({
+  counts: { available: 0, waiting: 0, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'no-current-feed' }, nextRetryAt: null,
+});
 let revision = 1;
 let delayedPlayable = false;
 let desktop;
@@ -80,11 +92,16 @@ try {
     if (route.request().method() === 'POST') return route.fulfill({ status: 204 });
     const snapshot=SourcesSnapshotSchema.parse({
       at: Date.now(), revision, windowStartAt: Date.now(), lastDiscoveryAt: null, browserCollectorsAvailable: true,
+      overview: ['all', 'nfl'].map(scope => ({ scope, gameCount: games.length, unclassifiedGameCount: 0,
+        health: { counts: { available: delayedPlayable ? 10 : 8, waiting: 0, queued: 0, active: delayedPlayable ? 0 : 1, deferred: 0, scheduled: 0, unavailable: 0 },
+          status: { kind: 'available', count: delayedPlayable ? 10 : 8 }, nextRetryAt: null }, scheduleComplete: true })),
       sportsurgeV2: { current: null, lastComplete: null, previous: null },
       streameast: { current: null, lastComplete: null, previous: null }, sources: [],
       games: games.map((game, index) => ({
         gameId: game.id, name: game.name, sourceCount: index === 2 ? 0 : 1,
-        uniqueFeedCount: index === 2 ? 0 : 2, sourceLinks: [],
+        uniqueFeedCount: index === 2 ? 0 : 2, sourceLinks: [], sources: [],
+        health: index === 2 ? emptyHealth : index === 1 && !delayedPlayable ? activeHealth : availableHealth,
+        watchable: [true, delayedPlayable, false, true, true, false][index],
         candidates: index === 2 ? [] : index === 1 && !delayedPlayable
           ? [{ ...candidates(game.id)[0], availability: { kind: 'checking', progress: { kind: 'active', since: Date.now() } } }]
           : candidates(game.id),
@@ -103,14 +120,18 @@ try {
       sessions.set(session.id, session);
     } else {
       session = sessions.get(body.sessionId);
-      if (!session) return route.fulfill({ status: 410, json: { error: 'Playback session ended.' } });
+      if (!session) return route.fulfill({ status: 410, json: { error: 'Playback session ended.',
+        disposition: { kind: 'ended', reason: 'media' } } });
       if (body.candidateId && body.candidateId !== session.candidateId) {
         selections.push(body);
         session.candidateId = body.candidateId;
         session.generation++;
       }
     }
-    return route.fulfill({ json: { session, candidates: candidates(session.gameId) } });
+    const rows = candidates(session.gameId);
+    return route.fulfill({ json: PlaybackSchema.parse({ session, candidates: rows, canSwitch: true,
+      selected: rows.find(candidate => candidate.id === session.candidateId) ?? null,
+      selectableCandidateIds: rows.map(candidate => candidate.id), display: { kind: 'playing' } }) });
   });
   await context.route('**/api/stream/**', async route => {
     const filename = path.basename(new URL(route.request().url()).pathname);

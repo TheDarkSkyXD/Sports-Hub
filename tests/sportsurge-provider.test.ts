@@ -8,6 +8,15 @@ import { registeredResource, revokeSession, rewritePlaylist } from '../lib/strea
 const locator = { provider: 'sportsurge-v2' as const, eventId: 'ncaaf:123', providerId: 'stream-123-0',
   url: 'https://provider.example/watch/123' };
 
+test('Sportsurge falls back to the published page when a playlist request fails',async()=>{
+  const observed:string[]=[];
+  const provider=sportsurgeV2Provider(async()=>new Response('Offline',{
+    status:404,headers:{'content-type':'application/vnd.apple.mpegurl'},
+  }),async url=>{observed.push(url.href);return null;});
+  await assert.rejects(provider.open(locator,new AbortController().signal));
+  assert.deepEqual(observed,[locator.url]);
+});
+
 test('Sportsurge static hops share one acquisition budget instead of restarting twenty-five seconds',async context=>{
   context.mock.timers.enable({apis:['Date']});
   const budgets:(number|undefined)[]=[];
@@ -41,6 +50,7 @@ test('Sportsurge URLs reject unsafe authorities and DNS results', async () => {
     'https://provider.example:8080/watch', 'https://provider.example./watch',
     'https://127.0.0.1/playlist.m3u8', 'https://[::1]/playlist.m3u8',
     'https://localhost/watch', 'https://provider.local/watch',
+    'https://provider.example/a\nb', 'https://provider.example/watch#',
     'https://provider.example/watch#fragment', 'https://provider.example\\@127.0.0.1/watch',
   ]) assert.equal(sportsurgeUrl(value), null, value);
   for (const value of ['10.0.0.1', '172.16.2.3', '192.168.1.1', '100.64.1.2', '169.254.0.1',

@@ -601,6 +601,16 @@
         ]
     },
     {
+        "espnId": "2802",
+        "aliases": [
+            "Bethel Royals"
+        ],
+        "sourceUrls": [
+            "https://site.api.espn.com/apis/site/v2/sports/football/college-football/summary?event=401908801",
+            "https://isportsurge.ws/watch/cfb/macalester-scots-bethel-royals/449100964"
+        ]
+    },
+    {
         "espnId": "2094",
         "aliases": [
             "California Lutheran Kingsmen"

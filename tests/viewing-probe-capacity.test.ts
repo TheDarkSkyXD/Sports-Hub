@@ -68,24 +68,28 @@ function fixture(concurrency=verificationPolicy.concurrency) {
   return {...run,pending,started,aborted,sources,finish,finishAll,freshenSchedule};
 }
 
-test('a viewer lets existing checks drain to four and close refills idle capacity',async()=>{
+test('a viewer reclaims twelve active borrowers and close resumes them within the idle budget',async()=>{
   const run=fixture();
   try{
     await drain();
     assert.equal(run.pending.size,16);
     assert.equal((await run.sources()).limit,16);
+    const initial=[...run.pending.keys()];
     const playback=await run.open();
-    await run.finish(12);
+    await drain();
     assert.equal(run.pending.size,4);
     assert.equal(run.started.length,16);
-    assert.deepEqual(run.aborted,[]);
+    assert.deepEqual([...run.pending.keys()],initial.slice(0,4));
+    assert.deepEqual([...run.aborted].sort(),initial.slice(4).sort());
     const viewing=await run.sources();
     assert.equal(viewing.limit,4);
     assert.equal(viewing.active,4);
-    assert.equal(viewing.completed,12);
+    assert.equal(viewing.completed,0);
     await run.coordinator.command({kind:'close',sessionId:playback.session.id});
     await drain();
     assert.equal(run.pending.size,16);
+    assert.equal(run.started.length,28);
+    assert.deepEqual(run.started.slice(16).sort(),initial.slice(4).sort());
     assert.equal((await run.sources()).limit,16);
   }finally{await run.close();}
 });
@@ -108,13 +112,14 @@ test('diagnostic limits follow cached viewer leases and expire after ninety seco
   }finally{await run.close();}
 });
 
-test('an expired viewer lease refills queued first attempts without cancelling work',async()=>{
+test('an expired viewer lease refills reclaimed first attempts without further cancellation',async()=>{
   const run=fixture();
   try{
     await drain();
     await run.open();
-    await run.finish(12);
+    await drain();
     assert.equal(run.pending.size,4);
+    assert.equal(run.aborted.length,12);
     run.setNow(rankingAt+90_001);
     run.freshenSchedule(rankingAt+90_001);
     await run.coordinator.command({kind:'check-sources',gameIds:[run.game.id],retry:false});
@@ -122,8 +127,8 @@ test('an expired viewer lease refills queued first attempts without cancelling w
     const checks=await run.sources();
     assert.equal(run.pending.size,16);
     assert.equal(checks.limit,16);
-    assert.equal(checks.completed,12);
-    assert.deepEqual(run.aborted,[]);
+    assert.equal(checks.completed,0);
+    assert.equal(run.aborted.length,12);
   }finally{await run.close();}
 });
 

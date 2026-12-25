@@ -4,7 +4,7 @@ const { readdir, lstat, realpath, readFile } = require('node:fs/promises');
 const path = require('node:path');
 
 const sourceDirectories = ['app', 'components', 'desktop', 'hooks', 'lib', 'native/collector/src', 'public', 'styles', 'vendor'];
-const sourceFiles = ['next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'package.json', 'package-lock.json',
+const sourceFiles = ['next.config.ts', 'proxy.ts', 'postcss.config.mjs', 'tsconfig.json', 'package.json', 'package-lock.json',
   'scripts/prepare-desktop.mjs', 'scripts/build-rust-collector.mjs', 'native/collector/Cargo.toml',
   'native/collector/Cargo.lock', 'native/collector/build.rs', 'native/collector/bridge.cjs',
   'native/collector/bridge.d.cts', 'node_modules/.package-lock.json'];

@@ -6,7 +6,7 @@ import type { Game, Observation } from '../lib/football/shared.ts';
 const at=Date.parse('2026-10-08T22:00:00Z');
 const team=(id:string,name:string):Game['home']=>({id,name,short:name,abbreviation:name.slice(0,3),color:'112233',score:'0'});
 const first:Game={id:'100',league:'nfl',name:'Bears at Packers',date:new Date(at).toISOString(),
-  home:team('packers','Green Bay Packers'),away:team('bears','Chicago Bears'),status:'in',lifecycle:'live',
+  home:team('espn:nfl:9','Green Bay Packers'),away:team('espn:nfl:3','Chicago Bears'),status:'in',lifecycle:'live',
   detail:'Q1',redzone:false,partitions:['nfl']};
 const second:Game={...first,id:'101',date:new Date(at+24*60*60_000).toISOString()};
 const otherLeague:Game={...first,id:'nba-100',league:'nba',partitions:['nba']};

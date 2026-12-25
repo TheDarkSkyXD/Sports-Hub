@@ -1,24 +1,39 @@
-const {publicUrl}=require('./source-network.cjs');
+const {nativePlayback}=require('../native/collector/bridge.cjs');
 
 function playerDocument(value){
-  const ingest=/^https:\/\/embed\.st\/embed\/ingest\/[a-zA-Z0-9_-]{1,120}\/[1-9][0-9]{0,2}\/#player=clappr&autoplay=true$/.test(value);
-  const url=ingest?new URL(value):publicUrl(value);
-  if(!url||url.port||url.href!==value)return null;
-  const {origin,pathname,search}=url;
-  const plain=!search;
-  const valid=ingest||plain&&(
-    origin==='https://embed.st'&&/^\/embed\/[a-z0-9-]{1,32}\/[a-zA-Z0-9_-]{1,120}\/[1-9][0-9]{0,2}$/.test(pathname)||
-    origin==='https://gooz.aapmains.net'&&/^\/new-stream-embed\/\d{1,20}$/.test(pathname)||
-    origin==='https://streame.center'&&/^\/(?:embed\/ch\d{1,4}|stream-east\/ch\d{1,4})\.php$/.test(pathname)||
-    origin==='https://ch.aianimalvibes.com'&&/^\/(?:football|cfb)\/[0-9]{1,10}$/.test(pathname)||
-    origin==='https://dembed.top'&&/^\/embed\/channel[1-9]\d{0,3}$/.test(pathname)||
-    ['https://fallafar.me','https://posamari.me','https://dervlin.me','https://ninguno.cc','https://lonpapil.eu'].includes(origin)&&/^\/sd0embed\/(?:NFL|NBA)$/.test(pathname)
-  )||['https://in-stream.click','https://xstream.st'].includes(origin)&&
-    (origin==='https://in-stream.click'?pathname==='/fslive.php':pathname==='/fslivepro.php')&&
-    /^\?stream=[A-Za-z0-9_-]{1,40}$/.test(search)||
-    origin==='https://embed.sportspatrika.com'&&pathname==='/live/embed.php'&&/^\?ch=es[0-9]+$/.test(search)||
-    origin==='https://streame.center'&&/^\/(?:embed\/(?:hls|hls2)|stream-east\/hls)\.php$/.test(pathname)&&/^\?stream=[A-Za-z0-9]{1,40}$/.test(search);
-  return valid?url:null;
+  return typeof value==='string'&&nativePlayback().isPlayerDocument(value)?new URL(value):null;
 }
 
-module.exports={playerDocument};
+// Player pages that stream from one server which drops sessions past a per-address limit.
+const LIMITED_SERVERS=[{server:'ehgembxe.cfd',sessions:2,origins:['https://flyembed.sbs','https://mygoodtv.cfd']}];
+function limitedPlayerServer(value){
+  const origin=playerDocument(value)?.origin;
+  return LIMITED_SERVERS.find(item=>item.origins.includes(origin))??null;
+}
+
+// StreamEast signs a fresh browser in by redirecting through its auth host and back to the same server page.
+function playerHandoff(value,playerUrl){
+  const player=playerDocument(playerUrl);
+  if(player?.origin!=='https://v2.streameast.ga')return false;
+  let url;try{url=new URL(value);}catch{return false;}
+  if(url.port||url.username||url.password||url.hash||url.href!==value)return false;
+  const keys=[...url.searchParams.keys()];
+  if(url.origin==='https://auth.streamea.st'&&url.pathname==='/SsoHandoff.php')
+    return keys.join(',')==='h,p'&&url.searchParams.get('h')===player.hostname&&url.searchParams.get('p')===player.pathname;
+  if(url.origin===player.origin&&url.pathname==='/connect.php')
+    return keys.join(',')==='redirect'&&url.searchParams.get('redirect')===player.pathname;
+  return false;
+}
+
+// A selected player iframe may move within its own origin after loading, e.g. to a tokenized playlist page,
+// or redirect from one known player document to another.
+function selectedFrameUrl(selected,actual){
+  return typeof selected==='string'&&typeof actual==='string'&&nativePlayback().selectedFrameUrl(selected,actual);
+}
+
+// StreamEast server pages are full site pages; below desktop width they push the player out of a small view.
+function needsDesktopViewport(value){
+  return playerDocument(value)?.origin==='https://v2.streameast.ga';
+}
+
+module.exports={playerDocument,playerHandoff,needsDesktopViewport,selectedFrameUrl,limitedPlayerServer};

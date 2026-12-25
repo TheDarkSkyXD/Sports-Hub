@@ -10,6 +10,6 @@ export async function POST(request:Request){
   try{body=await request.json();}catch{return new Response(null,{status:400});}
   const target=VerificationTargetSchema.safeParse(body);
   if(!target.success)return new Response(null,{status:400});
-  revokeVerificationTarget(target.data.sessionId,target.data.generation);
+  await revokeVerificationTarget(target.data.sessionId,target.data.generation);
   return new Response(null,{status:204});
 }

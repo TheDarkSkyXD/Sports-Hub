@@ -10,7 +10,7 @@ const mainCard = Date.parse('2025-10-05T02:00:00Z');
 const game = GameSchema.parse({ id: 'ufc-320', league: 'ufc', name: 'UFC 320: Ankalaev vs. Pereira 2',
   date: new Date(mainCard).toISOString(), combat: { eventId: '320' }, status: 'pre', lifecycle: 'scheduled', detail: 'Scheduled' });
 const observation = (title: string, kickoff: number | null = mainCard): Observation => ({
-  id: 'streamed:ufc-320', sourceId: 'streamed', url: 'https://streamed.st/watch/ufc-320',
+  id: 'livesportpro:ufc-320', sourceId: 'livesportpro', url: 'https://api.kultsport.com/api/matches/all#ufc-320',
   title, league: 'ufc', teams: null, kickoff, rawTime: '', observedAt: at, parserVersion: 1,
 });
 const source = (id: string) => {
@@ -52,11 +52,11 @@ test('native UFC stage listings produce one inventory event with separate listin
     { id: 'ufc-320-prelims', title: 'UFC 320: Ankalaev vs. Pereira 2 (Prelims)', date: mainCard - 2 * 60 * 60_000 },
     { id: 'ufc-320-main-card', title: 'UFC 320: Ankalaev vs. Pereira 2 (Main Card)', date: mainCard },
   ].map(row => ({ ...row, category: 'fight', teams: null, sources: [] }));
-  const listing = collector.parseListings(source('streamed'), JSON.stringify(events), at);
+  const listing = collector.parseListings(source('livesportpro'), JSON.stringify(events), at);
   assert.deepEqual(listing.observations.map(row => row.league), ['ufc', 'ufc', 'ufc']);
   const snapshot = sourceInventory({ at, revision: 1, lastDiscoveryAt: at, browserCollectorsAvailable: true,
-    sources: [source('streamed')], observations: listing.observations, games: [game], candidates: new Map(),
-    attempts: { streamed: { at, outcome: 'parsed' } },
+    sources: [source('livesportpro')], observations: listing.observations, games: [game], candidates: new Map(),
+    attempts: { livesportpro: { at, outcome: 'parsed' } },
     sportsurgeCatalog: { current: null, lastComplete: null, previous: null },
     streameastCatalog: { current: null, lastComplete: null, previous: null } });
   assert.equal(snapshot.games.length, 1);
@@ -68,10 +68,10 @@ test('resolved UFC feeds identify early prelims and prelims in their labels', as
   for (const segment of ['Early Prelims', 'Prelims', 'Main Card']) {
     const event = { id: `ufc-320-${segment.toLowerCase().replaceAll(' ', '-')}`, title: `UFC 320 (${segment})`,
       category: 'fight', date: mainCard, teams: null, sources: [{ source: 'golf', id: '2181' }] };
-    const row = collector.parseListings(source('streamed'), JSON.stringify([event]), at).observations[0];
+    const row = collector.parseListings(source('livesportpro'), JSON.stringify([event]), at).observations[0];
     const feeds = await collector.resolvePlayers(game.id, row, JSON.stringify(event), new AbortController().signal,
       async () => JSON.stringify([{ id: '2181', source: 'golf', streamNo: 1, embedUrl: 'https://embed.st/embed/golf/2181/1' }]));
     assert.equal(feeds.length, 1);
-    assert.equal(feeds[0].label, `Streamed · golf 1 · ${segment}`);
+    assert.equal(feeds[0].label, `LiveSportPro · golf 1 · ${segment}`);
   }
 });

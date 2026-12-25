@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFixtureCollector, SOURCES } from '../lib/football/adapters/sources.ts';
 import { matchObservation } from '../lib/football/domain/matching.ts';
+import { validEventPagePair } from '../lib/playback/providers/event-page-policy.ts';
 import type { Game } from '../lib/football/shared.ts';
 
 const scrapedAt = '2026-10-11T16:46:32.754Z';
@@ -78,6 +79,7 @@ test('malformed Sportsbite rows claiming a supported category still invalidate t
   assert.ok(source);
   const malformed = [
     { ...event, event_key: undefined },
+    { ...event, event_key: undefined, slug: 'washington-commanders-vs-new-york-giants', cross_ids: { ppv: 31954 } },
     { ...event, event_key: 'fg-invalid_key' },
     { ...event, start: '2026-10-12T17:00:00.000Z' },
     { ...event, teams: { home: { name: '' }, away: { name: 'New York Giants' } } },
@@ -87,4 +89,36 @@ test('malformed Sportsbite rows claiming a supported category still invalidate t
     const listing = createFixtureCollector().parseListings(source, catalog([event, row]), at);
     assert.deepEqual(listing, { outcome: 'parser-changed', observations: [] });
   }
+});
+
+test('Sportsbite rows without an event key use the site key built from their slug', () => {
+  const source = SOURCES.find(row => row.id === 'sportsbite');
+  assert.ok(source);
+  const listing = createFixtureCollector().parseListings(source,
+    catalog([{ ...event, event_key: undefined, slug: 'washington-commanders-vs-new-york-giants' }]), at);
+  assert.equal(listing.outcome, 'parsed');
+  assert.deepEqual(listing.observations.map(row => row.url),
+    ['https://sportsbite.org/event/fg-washington-commanders-vs-new-york-giants']);
+});
+
+test('Sportsbite selfhost players pair only with exact player pages', () => {
+  const event = 'https://sportsbite.org/event/fg-ne-det';
+  assert.equal(validEventPagePair(event, 'https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27'), true);
+  for (const server of [
+    'https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27?v=high&emb=1',
+    'https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a2',
+    'https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27/1',
+    'https://example.com/selfhost/embed/s-94cf26b47aea750f8a27',
+    'https://sportsbite.org/247-embed/embed/tsn3?emb=101',
+    'http://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27',
+    'https://sportsbite.org:8443/selfhost/embed/s-94cf26b47aea750f8a27',
+    'https://user@sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27',
+  ]) assert.equal(validEventPagePair(event, server), false, server);
+});
+
+test('a Sportsbite event read fetches the catalog when none is remembered', async () => {
+  const collector = createFixtureCollector();
+  collector.enqueueFixture({ url: 'https://sportsbite.org/api/forestgump/matches', body: catalog([event]), contentType: 'application/json' });
+  const detail = await collector.readHtml('https://sportsbite.org/event/fg-washington-commanders-vs-new-york-giants', new AbortController().signal);
+  assert.equal(JSON.parse(detail).event_key, event.event_key);
 });

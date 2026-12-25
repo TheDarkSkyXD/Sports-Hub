@@ -49,7 +49,7 @@ function fixture(options:{catalog?:boolean;otherRoute?:boolean;oldCheckedAt?:num
   store.close();
   const probes:Array<{locator:CandidateLocator;signal:AbortSignal}>=[];
   let probe:(locator:CandidateLocator,signal:AbortSignal)=>Promise<CandidateProbeResult>=async locator=>
-    locator.provider==='sportsurge-v2'&&locator.expectedMatchup?{kind:'unavailable',reason:'invalid-media'}:{kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}};
+    locator.provider==='sportsurge-v2'&&locator.expectedEvent?{kind:'unavailable',reason:'invalid-media'}:{kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}};
   const start=()=>createFootballCoordinator(path,{now:()=>at,browserCollectorsAvailable:true,
     schedules:[{id:'fbs',league:'ncaaf',path:'college-football',group:80}],
     sources:[{id:'sportsurge-v2',url:'https://v2.sportsurge.net/watch-cfb-streams/',family:'sportsurge',kind:'browser-catalog'}],
@@ -109,12 +109,12 @@ test('a newly verified catalog retires an active old route and prevents stale au
 test('a late old-route media recheck cannot restore proof after verified matchup metadata replaces it',async()=>{
   const run=fixture({oldCheckedAt:at-1_801_000});
   let resolveOld!:(result:CandidateProbeResult)=>void;
-  run.setProbe(async locator=>locator.provider==='sportsurge-v2'&&locator.expectedMatchup?
+  run.setProbe(async locator=>locator.provider==='sportsurge-v2'&&locator.expectedEvent?
     {kind:'unavailable',reason:'invalid-media'}:new Promise<CandidateProbeResult>(resolve=>{resolveOld=resolve;}));
   const coordinator=run.start();
   try {
     await coordinator.command({kind:'check-sources',gameIds:[game.id],retry:false});await drain();
-    const old=run.probes.find(row=>row.locator.provider==='sportsurge-v2'&&!row.locator.expectedMatchup);
+    const old=run.probes.find(row=>row.locator.provider==='sportsurge-v2'&&!row.locator.expectedEvent);
     assert.ok(old);
     assert.equal((await coordinator.command({kind:'sportsurge-catalog',catalog})).kind,'catalog-ack');
     assert.equal(old.signal.aborted,true);

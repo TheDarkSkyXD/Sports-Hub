@@ -72,6 +72,14 @@ async function bytes(result: ProviderReadResult): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+test('pixel media rejects a short network response even if the PNG payload is complete', async () => {
+  const png = pixelPng();
+  const input = fixture(png, 'image/png', String(png.length + 100));
+  const media = wrapDlivePixelResource(input.root).resolve('segment.ts', 'media');
+  assert.ok(media);
+  await assert.rejects(media.read({signal: new AbortController().signal}));
+});
+
 test('declared Dlive pixel media becomes complete TS before a playback reader receives bytes', async () => {
   const input = fixture(pixelPng());
   const root = wrapDlivePixelResource(input.root);

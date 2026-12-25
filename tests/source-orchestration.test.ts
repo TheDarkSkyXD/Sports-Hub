@@ -46,7 +46,7 @@ test('a ready live league discovers feeds while another schedule partition is pe
   }
 });
 
-test('live games receive probe slots until an explicit scheduled check takes priority', async () => {
+test('live and background games retain slots while an explicit scheduled check receives a fair turn', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'source-live-probes-'));
   const live = {...game,id:'live'};
   const scheduled = Array.from({length:4},(_,index):Game=>({
@@ -93,16 +93,16 @@ test('live games receive probe slots until an explicit scheduled check takes pri
   try {
     await coordinator.refresh(true);
     await until(2);
-    assert.deepEqual(calls,['41','42']);
+    assert.deepEqual(calls,['41','1']);
     assert.deepEqual(await coordinator.command({kind:'check-sources',gameIds:['scheduled-3'],retry:false}),{kind:'ok'});
-    pending.shift()?.resolve();
+    pending.splice(1,1)[0]?.resolve();
     await until(3);
-    assert.equal(calls[2],'31');
-    pending.shift()?.resolve();
+    assert.equal(calls[2],'31','The requested scheduled game receives the next background slot');
+    pending.splice(1,1)[0]?.resolve();
     await until(4);
-    assert.equal(calls[3],'1','background games keep a turn');
+    assert.equal(calls[3],'11','Other background games retain a fair turn');
     for(let next=5;next<=9&&!calls.includes('32');next++){
-      pending.shift()?.resolve();
+      pending.splice(1,1)[0]?.resolve();
       await until(next);
     }
     assert.equal(calls.includes('32'),true,JSON.stringify(calls));

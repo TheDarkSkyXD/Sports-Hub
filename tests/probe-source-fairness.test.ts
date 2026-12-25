@@ -76,7 +76,7 @@ test('a PPV first check finishes before redundant catalog siblings occupy the ga
   } finally { blocked.release({ kind: 'unavailable', reason: 'invalid-media' }); await run.stop(); }
 });
 
-for (const queued of [false, true]) test(`a new catalog sibling takes the next slot before remaining working-feed rechecks${queued ? ' and retains its observer wait' : ''}`, async () => {
+for (const queued of [false, true]) test(`a new catalog sibling starts within three admissions alongside live rechecks${queued ? ' and retains its observer wait' : ''}`, async () => {
   const calls: string[] = [];
   const pending = new Map<string, ReturnType<typeof hold>>();
   let rechecking = false;
@@ -99,11 +99,19 @@ for (const queued of [false, true]) test(`a new catalog sibling takes the next s
     await run.coordinator.refresh(true);
     await until(() => calls.length === 2);
     assert.deepEqual(calls, ['1', '2']);
-    pending.get('1')?.release({ kind: 'playable', proof });
-    await until(() => calls.length >= 3);
-    assert.equal(calls[2], '7');
-    pending.get('2')?.release({ kind: 'playable', proof });
-    assert.deepEqual(calls.slice(0, 3), ['1', '2', '7']);
+    for (let turn = 0; turn < 3 && !calls.includes('7'); turn++) {
+      const id = pending.keys().next().value;
+      assert.ok(id, 'A running maintenance check must be available to complete');
+      const blocked = pending.get(id);
+      assert.ok(blocked);
+      pending.delete(id);
+      const before = calls.length;
+      blocked.release({ kind: 'playable', proof });
+      await until(() => calls.length > before);
+    }
+    assert.ok(calls.indexOf('7') >= 2 && calls.indexOf('7') <= 4,
+      `The new source must start within three available admissions: ${JSON.stringify(calls)}`);
+    assert.deepEqual(calls.filter(id => id === '7'), ['7']);
     if (queued) {
       await run.coordinator.refresh(true);
       const reply = await run.coordinator.command({ kind: 'sources' });
@@ -145,7 +153,7 @@ for (const aliases of [false, true]) test(`a demanded game admits distinct sourc
   } finally { blocked.release({ kind: 'unavailable', reason: 'invalid-media' }); await run.stop(); }
 });
 
-for (const queued of [false, true]) test(`a new PPV source takes the next slot before remaining working-feed rechecks${queued ? ' and retains its observer wait' : ''}`, async () => {
+for (const queued of [false, true]) test(`a new PPV source starts within three admissions alongside live rechecks${queued ? ' and retains its observer wait' : ''}`, async () => {
   const calls: string[] = [];
   const pending = new Map<string, ReturnType<typeof hold>>();
   let rechecking = false;
@@ -168,11 +176,19 @@ for (const queued of [false, true]) test(`a new PPV source takes the next slot b
     await run.coordinator.refresh(true);
     await until(() => calls.length === 2);
     assert.deepEqual(calls, ['1', '2']);
-    pending.get('1')?.release({ kind: 'playable', proof });
-    await until(() => calls.length >= 3);
-    assert.equal(calls[2], '9');
-    pending.get('2')?.release({ kind: 'playable', proof });
-    assert.deepEqual(calls.slice(0, 3), ['1', '2', '9']);
+    for (let turn = 0; turn < 3 && !calls.includes('9'); turn++) {
+      const id = pending.keys().next().value;
+      assert.ok(id, 'A running maintenance check must be available to complete');
+      const blocked = pending.get(id);
+      assert.ok(blocked);
+      pending.delete(id);
+      const before = calls.length;
+      blocked.release({ kind: 'playable', proof });
+      await until(() => calls.length > before);
+    }
+    assert.ok(calls.indexOf('9') >= 2 && calls.indexOf('9') <= 4,
+      `The new source must start within three available admissions: ${JSON.stringify(calls)}`);
+    assert.deepEqual(calls.filter(id => id === '9'), ['9']);
     if (queued) {
       await run.coordinator.refresh(true);
       const reply = await run.coordinator.command({ kind: 'sources' });

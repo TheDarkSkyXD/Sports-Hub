@@ -14,10 +14,10 @@ const game:Game={id:'ncaaf-100',league:'ncaaf',name:'Away at Home',date:new Date
   status:'in',lifecycle:'live',detail:'Q1',redzone:false,partitions:['fcs']};
 const other:Game={...game,id:'ncaaf-200',name:'Elsewhere at Other',
   home:team('Other','espn:ncaaf:200'),away:team('Elsewhere','espn:ncaaf:201')};
-const listing:Observation={id:'vipbox-cfb:event',sourceId:'vipbox-cfb',url:'https://vipbox.fm/cfb/event',
+const listing:Observation={id:'vipbox-cfb:event',sourceId:'vipbox-cfb',url:'https://vipbox.ga/cfb/event',
   title:'Away vs Home',league:'ncaaf',teams:['Away','Home'],kickoff:at,
   rawTime:new Date(at).toISOString(),observedAt:at,parserVersion:2};
-const lookalike:Observation={...listing,id:'vipbox-cfb:other-event',url:'https://vipbox.fm/cfb/other-event',
+const lookalike:Observation={...listing,id:'vipbox-cfb:other-event',url:'https://vipbox.ga/cfb/other-event',
   kickoff:null,rawTime:''};
 
 async function until(check:()=>boolean):Promise<void>{
@@ -34,7 +34,7 @@ test('a dated live binding prevents the first undated republish after final grac
   let listingReads=0;
   const coordinator=createFootballCoordinator(path,{
     now:()=>clock,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-    sources:[{id:'vipbox-cfb',url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+    sources:[{id:'vipbox-cfb',url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
     readSchedule:async()=>({games:[finished?{...game,status:'post',lifecycle:'final',finalObservedAt:clock,
       graceEndsAt:clock+5*60_000}:game,other],league:'ncaaf',at:clock}),
     readSeasonMembership:async()=>({season:2026,at:clock,teams:{}}),

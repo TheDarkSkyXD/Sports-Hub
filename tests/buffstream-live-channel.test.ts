@@ -14,9 +14,9 @@ import type {DetailEvidence,Game} from '../lib/football/shared.ts';
 const at=Date.parse('2026-10-05T03:00:00Z');
 const fixture=(name:string)=>readFileSync(new URL(`./fixtures/buffstream-nfl-live-${name}.html`,import.meta.url),'utf8');
 const source=SOURCES.find(source=>source.id==='buffstream-nfl')!;
-const team=(name:string)=>({id:name,name,short:name,abbreviation:name,color:'112233',score:'0'});
+const team=(id:string,name:string)=>({id,name,short:name,abbreviation:name,color:'112233',score:'0'});
 const game:Game={id:'401872978',league:'nfl',name:'Detroit Lions at Carolina Panthers',date:'2026-10-05T00:20:00Z',
-  away:team('Detroit Lions'),home:team('Carolina Panthers'),status:'in',lifecycle:'live',detail:'Q4',redzone:false};
+  away:team('espn:nfl:8','Detroit Lions'),home:team('espn:nfl:29','Carolina Panthers'),status:'in',lifecycle:'live',detail:'Q4',redzone:false};
 
 test('captured Buff team channels bind one live game only after exact published player evidence',()=>{
   const observations=parseListings(source,fixture('catalog'),at).observations;

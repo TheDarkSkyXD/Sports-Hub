@@ -1,5 +1,8 @@
 {
   "concurrency": 16,
   "viewingConcurrency": 4,
-  "workingFeedsPerGame": 10
+  "workingFeedsPerGame": 10,
+  "workingRecheckMs": 1800000,
+  "viewerRenewalLeadMs": 10000,
+  "recoveryStabilityMs": 60000
 }

@@ -4,6 +4,51 @@ use std::sync::Arc;
 
 pub type Reply = Value;
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EndReason {
+    Final,
+    Media,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlaybackDisplay {
+    Playing,
+    Checking { retry_at: i64 },
+    Ended { reason: EndReason },
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlaybackDisposition {
+    Reconcile,
+    Reopen,
+    Wait { retry_at: i64 },
+    Ended { reason: EndReason },
+    Reject,
+}
+
+pub fn playback_error(status: u16, message: &str, disposition: PlaybackDisposition) -> Reply {
+    serde_json::json!({"kind":"error","status":status,"message":message,"disposition":disposition})
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeferredRetry {
+    pub reason: super::model::MediaDeferralReason,
+    pub phase: Option<super::model::MediaPhase>,
+    pub retry_after_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "kind",
@@ -17,6 +62,16 @@ pub enum Command {
     },
     Sources,
     RoomSources,
+    WaitForFeed {
+        after: u64,
+    },
+    SourceGames {
+        source_id: String,
+    },
+    Snapshot {
+        room: bool,
+        previous: Option<u64>,
+    },
     FeedLink {
         game_id: String,
         candidate_id: String,
@@ -38,9 +93,15 @@ pub enum Command {
         generation: u64,
         candidate_id: Option<String>,
         #[serde(default)]
+        next: bool,
+        #[serde(default)]
+        ended: bool,
+        #[serde(default)]
         failure: bool,
         #[serde(default)]
         retry: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<DeferredRetry>,
     },
     Close {
         session_id: String,
@@ -106,6 +167,15 @@ pub enum Input {
         token: Token,
         result: Value,
     },
+    Collected {
+        results: Vec<SourceCompletion>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SourceCompletion {
+    pub token: Token,
+    pub result: Value,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -115,6 +185,9 @@ pub enum Input {
     rename_all_fields = "camelCase"
 )]
 pub enum Effect {
+    Collect {
+        token: Token,
+    },
     Schedule {
         token: Token,
         source: Value,
@@ -126,7 +199,7 @@ pub enum Effect {
     },
     Listing {
         token: Token,
-        source: Value,
+        sources: Vec<crate::types::ListingSource>,
         at: i64,
     },
     Detail {
@@ -151,6 +224,15 @@ pub enum Effect {
         locator: Value,
         target: Value,
     },
+    PrepareVerification {
+        token: Token,
+        locator: Value,
+        target: Value,
+    },
+    ReleaseVerification {
+        token: Token,
+        target: Value,
+    },
     Id {
         token: Token,
     },
@@ -166,13 +248,24 @@ pub enum Effect {
 #[serde(rename_all = "camelCase")]
 pub struct CompletedRequest {
     pub request_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_id: Option<u64>,
     pub value: CompletedReply,
+}
+
+#[derive(Debug)]
+pub struct SourceSnapshot {
+    pub(super) data: Value,
+    pub(super) room_only: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum CompletedReply {
     Owned(Reply),
-    Sources { snapshot: Arc<Value>, room: bool },
+    Sources {
+        snapshot: Arc<SourceSnapshot>,
+        room: bool,
+    },
 }
 
 impl Serialize for CompletedReply {
@@ -183,7 +276,14 @@ impl Serialize for CompletedReply {
                 use serde::ser::SerializeStruct;
                 let mut reply = serializer.serialize_struct("Reply", 2)?;
                 reply.serialize_field("kind", if *room { "room-sources" } else { "sources" })?;
-                reply.serialize_field("snapshot", snapshot.as_ref())?;
+                if *room && !snapshot.room_only {
+                    reply.serialize_field(
+                        "snapshot",
+                        &super::views::room_projection(&snapshot.data),
+                    )?;
+                } else {
+                    reply.serialize_field("snapshot", &snapshot.data)?;
+                }
                 reply.end()
             }
         }

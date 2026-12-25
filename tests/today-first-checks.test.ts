@@ -13,7 +13,7 @@ const playable:CandidateProbeResult={kind:'playable',proof:{kind:'advancing-vide
 const incomplete:CandidateProbeResult={kind:'deferred',phase:'capture',retryAfterMs:20_000};
 const unavailable:CandidateProbeResult={kind:'unavailable',reason:'upstream'};
 const games:MatchupGame[]=[
-  {id:'10001',league:'nfl',name:'Denver Broncos at San Francisco 49ers',date:new Date(at+2*60*60_000).toISOString(),
+  {id:'10001',league:'nfl',name:'Denver Broncos at San Francisco 49ers',date:new Date(at+20*60_000).toISOString(),
     lifecycle:'scheduled',status:'pre',detail:'Scheduled',redzone:false,partitions:['nfl'],
     home:{name:'San Francisco 49ers',short:'49ers',abbreviation:'SF',color:'112233',score:null},
     away:{name:'Denver Broncos',short:'Broncos',abbreviation:'DEN',color:'332211',score:null}},
@@ -169,7 +169,7 @@ test('a newly published today feed starts after active tomorrow maintenance drai
   const run=fixture({today:3,tomorrow:1,concurrency:1,todayInitiallyHidden:true});
   try{
     await run.refresh();await run.refresh(60_000);await run.finish(tomorrowId,playable);
-    run.publishToday();await run.refresh(30*60_000);
+    run.publishToday();await run.refresh(31*60_000);
     assert.deepEqual(run.calls.map(call=>call.gameId),[tomorrowId,tomorrowId]);
     await run.finish(tomorrowId,playable);
     assert.equal(run.calls[2]?.gameId,todayId);
@@ -179,19 +179,40 @@ test('a newly published today feed starts after active tomorrow maintenance drai
   }finally{await run.stop();}
 });
 
-test('a due healthy recheck follows today first checks before tomorrow first checks',async()=>{
+test('tomorrow keeps its only working feed when a renewal falls during today’s first attempts',async()=>{
+  const run=fixture({today:8,tomorrow:1,concurrency:1,todayInitiallyHidden:true});
+  try{
+    await run.refresh();
+    await run.refresh(60_000);
+    await run.finish(tomorrowId,playable);
+    run.publishToday();
+    await run.refresh(30*60_000);
+    assert.equal(run.calls[1]?.gameId,todayId);
+    await run.refresh(31*60_000);
+    const game=(await run.snapshot()).games.find(row=>row.gameId===tomorrowId);
+    assert.equal(game?.workingChoiceCount,1,'An occupied verifier must not hide the only confirmed feed');
+    await run.finish(todayId,incomplete);
+    assert.equal(run.calls[2]?.gameId,tomorrowId);
+    await run.finish(tomorrowId,playable);
+    assert.equal(run.calls[3]?.gameId,todayId);
+  }finally{await run.stop();}
+});
+
+test('a due healthy recheck gets a turn without starving untouched feeds on either day',async()=>{
   const run=fixture({today:3,tomorrow:1,concurrency:1});
   try{
     await run.refresh();await run.finish(todayId,playable);
+    assert.equal(run.calls[1]?.gameId,tomorrowId);
     await run.refresh(30*60_000);
-    await run.finish(todayId,incomplete);
-    assert.deepEqual(run.calls[2],{gameId:todayId,candidateId:'route-2'});
-    await run.finish(todayId,incomplete);
-    assert.deepEqual(run.calls[3],{gameId:todayId,candidateId:'route-0'});
-    await run.finish(todayId,playable);
-    assert.equal(run.calls[4]?.gameId,tomorrowId);
-    await run.finish(tomorrowId,playable);
     assert.equal((await run.snapshot()).games.find(game=>game.gameId===todayId)?.workingChoiceCount,1);
+    await run.finish(tomorrowId,playable);
+    assert.deepEqual(run.calls[2],{gameId:todayId,candidateId:'route-0'});
+    await run.finish(todayId,playable);
+    assert.deepEqual(run.calls[3],{gameId:todayId,candidateId:'route-1'});
+    await run.finish(todayId,incomplete);
+    assert.deepEqual(run.calls[4],{gameId:todayId,candidateId:'route-2'});
+    await run.finish(todayId,incomplete);
+    assert.deepEqual((await run.snapshot()).games.map(game=>game.workingChoiceCount),[1,1]);
   }finally{await run.stop();}
 });
 
@@ -199,8 +220,10 @@ test('a still-live game from yesterday shares today first-pass priority',async()
   const run=fixture({today:3,tomorrow:1,concurrency:1,overnight:true});
   try{
     await run.refresh();
-    for(let index=0;index<3;index++)await run.finish(todayId,playable);
-    assert.deepEqual(run.calls.map(call=>call.gameId),[todayId,todayId,todayId,tomorrowId]);
+    await run.finish(todayId,playable);
+    await run.finish(tomorrowId,playable);
+    for(let index=0;index<2;index++)await run.finish(todayId,playable);
+    assert.deepEqual(run.calls.map(call=>call.gameId),[todayId,tomorrowId,todayId,todayId]);
     assert.equal((await run.snapshot()).games.find(game=>game.gameId===todayId)?.workingChoiceCount,3);
   }finally{await run.stop();}
 });

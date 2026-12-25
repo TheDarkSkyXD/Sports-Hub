@@ -68,9 +68,8 @@ test('source league scopes open their public category while retaining collector 
     ['ppv','nhl',['https://ppv.st/#39','https://ppv.tj/#39','https://ppvs.pk/#39','https://ppv.rw/#39','https://ppv.ms/#39','https://ppv.bi/#39','https://ppv.ug/#39']],
     ['streameast','nfl',['https://v2.streameast.ga/nfl-streams/']],
     ['sportsurge-v2','nba',['https://v2.sportsurge.net/watch-basketball-streams/']],
-    ['streamed','ufc',['https://streamed.st/category/fight']],
     ['livesportpro','nfl',['https://livesportpro.com/#american-football']],
-    ['crichd','motogp',['https://crichd.pk/sports/motogp-streams']],
+    ['crichd','motogp',['https://www.footystreams.pk/motogp-streams']],
     ['streamcenter-nba','nba',['https://streame.center/']],
   ] as const;
   for(const [id,league,urls] of expected) {

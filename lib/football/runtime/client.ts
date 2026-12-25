@@ -1,10 +1,11 @@
 import { Worker } from 'node:worker_threads';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { CommandSchema, ReplySchema } from '../shared.ts';
-import type { Command, Reply } from '../shared.ts';
+import { CommandSchema, ReplySchema, SnapshotPayloadSchema } from '../shared.ts';
+import type { Command, Reply, SnapshotKind, SnapshotReply } from '../shared.ts';
 
-type Pending = {resolve:(reply:Reply)=>void;timer:ReturnType<typeof setTimeout>};
+type WorkerReply = Reply | SnapshotReply;
+type Pending = {snapshot:boolean;resolve:(reply:WorkerReply)=>void;timer:ReturnType<typeof setTimeout>};
 class WorkerClient {
   private readonly worker: Worker;
   private readonly pending = new Map<number,Pending>();
@@ -25,7 +26,15 @@ class WorkerClient {
       if (!pending) return;
       this.pending.delete(input.id);
       clearTimeout(pending.timer);
-      const parsed = ReplySchema.safeParse(input.reply);
+      const reply = input.reply;
+      if (pending.snapshot) {
+        const payload = SnapshotPayloadSchema.safeParse(reply);
+        if (payload.success) {
+          pending.resolve(payload.data);
+          return;
+        }
+      }
+      const parsed = ReplySchema.safeParse(reply);
       pending.resolve(parsed.success ? parsed.data : {kind:'error',status:503,message:'Pipeline returned an invalid response.'});
     });
     this.worker.on('error',() => this.failPending());
@@ -46,7 +55,7 @@ class WorkerClient {
     }
     this.pending.clear();
   }
-  command(input: Command): Promise<Reply> {
+  send(input: Command, snapshot: boolean, ifNoneMatch?: string): Promise<WorkerReply> {
     const parsed = CommandSchema.safeParse(input);
     if (!parsed.success) return Promise.resolve({kind:'error',status:400,message:'Invalid pipeline command.'});
     if (this.closed) return Promise.resolve({kind:'error',status:503,message:'Football pipeline stopped.'});
@@ -57,8 +66,8 @@ class WorkerClient {
         this.pending.delete(id);
         resolve({kind:'error',status:504,message:'Pipeline timed out.'});
       },45000);
-      this.pending.set(id,{resolve,timer});
-      this.worker.postMessage({id,command:parsed.data});
+      this.pending.set(id,{resolve,timer,snapshot});
+      this.worker.postMessage({id,command:parsed.data,snapshot,ifNoneMatch});
     });
   }
 }
@@ -68,10 +77,31 @@ declare global {
   var footballReclaimToken: string | undefined;
 }
 
-export function command(input: Command): Promise<Reply> {
+function send(input: Command, snapshot: boolean, ifNoneMatch?: string): Promise<WorkerReply> {
   if (!globalThis.footballWorkerClient) {
     try { globalThis.footballWorkerClient = new WorkerClient(globalThis.footballReclaimToken); globalThis.footballReclaimToken=undefined; }
     catch { return Promise.resolve({kind:'error',status:503,message:'Football pipeline could not start.'}); }
   }
-  return globalThis.footballWorkerClient.command(input);
+  return globalThis.footballWorkerClient.send(input, snapshot, ifNoneMatch);
+}
+
+export async function command(input: Command): Promise<Reply> {
+  const reply = await send(input, false);
+  return reply.kind === 'snapshot' || reply.kind === 'not-modified' ? {kind: 'error', status: 503, message: 'Unexpected pipeline response.'} : reply;
+}
+
+export async function snapshotResponse(kind: SnapshotKind, ifNoneMatch?: string | null): Promise<Response> {
+  const reply = await send({kind}, true, ifNoneMatch ?? undefined);
+  const headers = new Headers({'Cache-Control': 'no-store'});
+  if (reply.kind === 'not-modified' && reply.etag === ifNoneMatch) {
+    headers.set('ETag', reply.etag);
+    return new Response(null, {status: 304, headers});
+  }
+  if (reply.kind === 'snapshot') {
+    if (reply.etag) headers.set('ETag', reply.etag);
+    headers.set('Content-Type', 'application/json');
+    return new Response(reply.body, {headers});
+  }
+  if (reply.kind === 'error') return Response.json({error: reply.message}, {status: reply.status, headers});
+  return Response.json({error: 'Unexpected pipeline response.'}, {status: 502, headers});
 }

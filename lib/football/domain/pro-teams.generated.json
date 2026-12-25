@@ -1,0 +1,1668 @@
+[
+  {
+    "id": "espn:mlb:1",
+    "league": "mlb",
+    "name": "Baltimore Orioles",
+    "aliases": [
+      "Baltimore Orioles",
+      "Baltimore",
+      "Orioles",
+      "BAL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:2",
+    "league": "mlb",
+    "name": "Boston Red Sox",
+    "aliases": [
+      "Boston Red Sox",
+      "Boston",
+      "Red Sox",
+      "BOS"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:3",
+    "league": "mlb",
+    "name": "Los Angeles Angels",
+    "aliases": [
+      "Los Angeles Angels",
+      "Los Angeles",
+      "Angels",
+      "LAA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:4",
+    "league": "mlb",
+    "name": "Chicago White Sox",
+    "aliases": [
+      "Chicago White Sox",
+      "Chicago",
+      "White Sox",
+      "CHW"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:5",
+    "league": "mlb",
+    "name": "Cleveland Guardians",
+    "aliases": [
+      "Cleveland Guardians",
+      "Cleveland",
+      "Guardians",
+      "CLE"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:6",
+    "league": "mlb",
+    "name": "Detroit Tigers",
+    "aliases": [
+      "Detroit Tigers",
+      "Detroit",
+      "Tigers",
+      "DET"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:7",
+    "league": "mlb",
+    "name": "Kansas City Royals",
+    "aliases": [
+      "Kansas City Royals",
+      "Kansas City",
+      "Royals",
+      "KC"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:8",
+    "league": "mlb",
+    "name": "Milwaukee Brewers",
+    "aliases": [
+      "Milwaukee Brewers",
+      "Milwaukee",
+      "Brewers",
+      "MIL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:9",
+    "league": "mlb",
+    "name": "Minnesota Twins",
+    "aliases": [
+      "Minnesota Twins",
+      "Minnesota",
+      "Twins",
+      "MIN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:10",
+    "league": "mlb",
+    "name": "New York Yankees",
+    "aliases": [
+      "New York Yankees",
+      "New York",
+      "Yankees",
+      "NYY"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:11",
+    "league": "mlb",
+    "name": "Athletics",
+    "aliases": [
+      "Athletics",
+      "ATH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:12",
+    "league": "mlb",
+    "name": "Seattle Mariners",
+    "aliases": [
+      "Seattle Mariners",
+      "Seattle",
+      "Mariners",
+      "SEA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:13",
+    "league": "mlb",
+    "name": "Texas Rangers",
+    "aliases": [
+      "Texas Rangers",
+      "Texas",
+      "Rangers",
+      "TEX"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:14",
+    "league": "mlb",
+    "name": "Toronto Blue Jays",
+    "aliases": [
+      "Toronto Blue Jays",
+      "Toronto",
+      "Blue Jays",
+      "TOR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:15",
+    "league": "mlb",
+    "name": "Atlanta Braves",
+    "aliases": [
+      "Atlanta Braves",
+      "Atlanta",
+      "Braves",
+      "ATL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:16",
+    "league": "mlb",
+    "name": "Chicago Cubs",
+    "aliases": [
+      "Chicago Cubs",
+      "Chicago",
+      "Cubs",
+      "CHC"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:17",
+    "league": "mlb",
+    "name": "Cincinnati Reds",
+    "aliases": [
+      "Cincinnati Reds",
+      "Cincinnati",
+      "Reds",
+      "CIN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:18",
+    "league": "mlb",
+    "name": "Houston Astros",
+    "aliases": [
+      "Houston Astros",
+      "Houston",
+      "Astros",
+      "HOU"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:19",
+    "league": "mlb",
+    "name": "Los Angeles Dodgers",
+    "aliases": [
+      "Los Angeles Dodgers",
+      "Los Angeles",
+      "Dodgers",
+      "LAD"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:20",
+    "league": "mlb",
+    "name": "Washington Nationals",
+    "aliases": [
+      "Washington Nationals",
+      "Washington",
+      "Nationals",
+      "WSH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:21",
+    "league": "mlb",
+    "name": "New York Mets",
+    "aliases": [
+      "New York Mets",
+      "New York",
+      "Mets",
+      "NYM"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:22",
+    "league": "mlb",
+    "name": "Philadelphia Phillies",
+    "aliases": [
+      "Philadelphia Phillies",
+      "Philadelphia",
+      "Phillies",
+      "PHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:23",
+    "league": "mlb",
+    "name": "Pittsburgh Pirates",
+    "aliases": [
+      "Pittsburgh Pirates",
+      "Pittsburgh",
+      "Pirates",
+      "PIT"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:24",
+    "league": "mlb",
+    "name": "St. Louis Cardinals",
+    "aliases": [
+      "St. Louis Cardinals",
+      "St. Louis",
+      "Cardinals",
+      "STL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:25",
+    "league": "mlb",
+    "name": "San Diego Padres",
+    "aliases": [
+      "San Diego Padres",
+      "San Diego",
+      "Padres",
+      "SD"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:26",
+    "league": "mlb",
+    "name": "San Francisco Giants",
+    "aliases": [
+      "San Francisco Giants",
+      "San Francisco",
+      "Giants",
+      "SF"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:27",
+    "league": "mlb",
+    "name": "Colorado Rockies",
+    "aliases": [
+      "Colorado Rockies",
+      "Colorado",
+      "Rockies",
+      "COL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:28",
+    "league": "mlb",
+    "name": "Miami Marlins",
+    "aliases": [
+      "Miami Marlins",
+      "Miami",
+      "Marlins",
+      "MIA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:29",
+    "league": "mlb",
+    "name": "Arizona Diamondbacks",
+    "aliases": [
+      "Arizona Diamondbacks",
+      "Arizona",
+      "Diamondbacks",
+      "ARI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:mlb:30",
+    "league": "mlb",
+    "name": "Tampa Bay Rays",
+    "aliases": [
+      "Tampa Bay Rays",
+      "Tampa Bay",
+      "Rays",
+      "TB"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:1",
+    "league": "nba",
+    "name": "Atlanta Hawks",
+    "aliases": [
+      "Atlanta Hawks",
+      "Atlanta",
+      "Hawks",
+      "ATL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:2",
+    "league": "nba",
+    "name": "Boston Celtics",
+    "aliases": [
+      "Boston Celtics",
+      "Boston",
+      "Celtics",
+      "BOS"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:3",
+    "league": "nba",
+    "name": "New Orleans Pelicans",
+    "aliases": [
+      "New Orleans Pelicans",
+      "New Orleans",
+      "Pelicans",
+      "NO"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:4",
+    "league": "nba",
+    "name": "Chicago Bulls",
+    "aliases": [
+      "Chicago Bulls",
+      "Chicago",
+      "Bulls",
+      "CHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:5",
+    "league": "nba",
+    "name": "Cleveland Cavaliers",
+    "aliases": [
+      "Cleveland Cavaliers",
+      "Cleveland",
+      "Cavaliers",
+      "CLE"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:6",
+    "league": "nba",
+    "name": "Dallas Mavericks",
+    "aliases": [
+      "Dallas Mavericks",
+      "Dallas",
+      "Mavericks",
+      "DAL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:7",
+    "league": "nba",
+    "name": "Denver Nuggets",
+    "aliases": [
+      "Denver Nuggets",
+      "Denver",
+      "Nuggets",
+      "DEN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:8",
+    "league": "nba",
+    "name": "Detroit Pistons",
+    "aliases": [
+      "Detroit Pistons",
+      "Detroit",
+      "Pistons",
+      "DET"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:9",
+    "league": "nba",
+    "name": "Golden State Warriors",
+    "aliases": [
+      "Golden State Warriors",
+      "Golden State",
+      "Warriors",
+      "GS"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:10",
+    "league": "nba",
+    "name": "Houston Rockets",
+    "aliases": [
+      "Houston Rockets",
+      "Houston",
+      "Rockets",
+      "HOU"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:11",
+    "league": "nba",
+    "name": "Indiana Pacers",
+    "aliases": [
+      "Indiana Pacers",
+      "Indiana",
+      "Pacers",
+      "IND"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:12",
+    "league": "nba",
+    "name": "LA Clippers",
+    "aliases": [
+      "LA Clippers",
+      "LA",
+      "Clippers",
+      "LAC"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:13",
+    "league": "nba",
+    "name": "Los Angeles Lakers",
+    "aliases": [
+      "Los Angeles Lakers",
+      "Los Angeles",
+      "Lakers",
+      "LAL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:14",
+    "league": "nba",
+    "name": "Miami Heat",
+    "aliases": [
+      "Miami Heat",
+      "Miami",
+      "Heat",
+      "MIA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:15",
+    "league": "nba",
+    "name": "Milwaukee Bucks",
+    "aliases": [
+      "Milwaukee Bucks",
+      "Milwaukee",
+      "Bucks",
+      "MIL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:16",
+    "league": "nba",
+    "name": "Minnesota Timberwolves",
+    "aliases": [
+      "Minnesota Timberwolves",
+      "Minnesota",
+      "Timberwolves",
+      "MIN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:17",
+    "league": "nba",
+    "name": "Brooklyn Nets",
+    "aliases": [
+      "Brooklyn Nets",
+      "Brooklyn",
+      "Nets",
+      "BKN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:18",
+    "league": "nba",
+    "name": "New York Knicks",
+    "aliases": [
+      "New York Knicks",
+      "New York",
+      "Knicks",
+      "NY"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:19",
+    "league": "nba",
+    "name": "Orlando Magic",
+    "aliases": [
+      "Orlando Magic",
+      "Orlando",
+      "Magic",
+      "ORL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:20",
+    "league": "nba",
+    "name": "Philadelphia 76ers",
+    "aliases": [
+      "Philadelphia 76ers",
+      "Philadelphia",
+      "76ers",
+      "PHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:21",
+    "league": "nba",
+    "name": "Phoenix Suns",
+    "aliases": [
+      "Phoenix Suns",
+      "Phoenix",
+      "Suns",
+      "PHX"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:22",
+    "league": "nba",
+    "name": "Portland Trail Blazers",
+    "aliases": [
+      "Portland Trail Blazers",
+      "Portland",
+      "Trail Blazers",
+      "POR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:23",
+    "league": "nba",
+    "name": "Sacramento Kings",
+    "aliases": [
+      "Sacramento Kings",
+      "Sacramento",
+      "Kings",
+      "SAC"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:24",
+    "league": "nba",
+    "name": "San Antonio Spurs",
+    "aliases": [
+      "San Antonio Spurs",
+      "San Antonio",
+      "Spurs",
+      "SA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:25",
+    "league": "nba",
+    "name": "Oklahoma City Thunder",
+    "aliases": [
+      "Oklahoma City Thunder",
+      "Oklahoma City",
+      "Thunder",
+      "OKC"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:26",
+    "league": "nba",
+    "name": "Utah Jazz",
+    "aliases": [
+      "Utah Jazz",
+      "Utah",
+      "Jazz",
+      "UTAH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:27",
+    "league": "nba",
+    "name": "Washington Wizards",
+    "aliases": [
+      "Washington Wizards",
+      "Washington",
+      "Wizards",
+      "WSH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:28",
+    "league": "nba",
+    "name": "Toronto Raptors",
+    "aliases": [
+      "Toronto Raptors",
+      "Toronto",
+      "Raptors",
+      "TOR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:29",
+    "league": "nba",
+    "name": "Memphis Grizzlies",
+    "aliases": [
+      "Memphis Grizzlies",
+      "Memphis",
+      "Grizzlies",
+      "MEM"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nba:30",
+    "league": "nba",
+    "name": "Charlotte Hornets",
+    "aliases": [
+      "Charlotte Hornets",
+      "Charlotte",
+      "Hornets",
+      "CHA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:1",
+    "league": "nfl",
+    "name": "Atlanta Falcons",
+    "aliases": [
+      "Atlanta Falcons",
+      "Atlanta",
+      "Falcons",
+      "ATL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:2",
+    "league": "nfl",
+    "name": "Buffalo Bills",
+    "aliases": [
+      "Buffalo Bills",
+      "Buffalo",
+      "Bills",
+      "BUF"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:3",
+    "league": "nfl",
+    "name": "Chicago Bears",
+    "aliases": [
+      "Chicago Bears",
+      "Chicago",
+      "Bears",
+      "CHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:4",
+    "league": "nfl",
+    "name": "Cincinnati Bengals",
+    "aliases": [
+      "Cincinnati Bengals",
+      "Cincinnati",
+      "Bengals",
+      "CIN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:5",
+    "league": "nfl",
+    "name": "Cleveland Browns",
+    "aliases": [
+      "Cleveland Browns",
+      "Cleveland",
+      "Browns",
+      "CLE"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:6",
+    "league": "nfl",
+    "name": "Dallas Cowboys",
+    "aliases": [
+      "Dallas Cowboys",
+      "Dallas",
+      "Cowboys",
+      "DAL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:7",
+    "league": "nfl",
+    "name": "Denver Broncos",
+    "aliases": [
+      "Denver Broncos",
+      "Denver",
+      "Broncos",
+      "DEN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:8",
+    "league": "nfl",
+    "name": "Detroit Lions",
+    "aliases": [
+      "Detroit Lions",
+      "Detroit",
+      "Lions",
+      "DET"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:9",
+    "league": "nfl",
+    "name": "Green Bay Packers",
+    "aliases": [
+      "Green Bay Packers",
+      "Green Bay",
+      "Packers",
+      "GB"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:10",
+    "league": "nfl",
+    "name": "Tennessee Titans",
+    "aliases": [
+      "Tennessee Titans",
+      "Tennessee",
+      "Titans",
+      "TEN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:11",
+    "league": "nfl",
+    "name": "Indianapolis Colts",
+    "aliases": [
+      "Indianapolis Colts",
+      "Indianapolis",
+      "Colts",
+      "IND"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:12",
+    "league": "nfl",
+    "name": "Kansas City Chiefs",
+    "aliases": [
+      "Kansas City Chiefs",
+      "Kansas City",
+      "Chiefs",
+      "KC"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:13",
+    "league": "nfl",
+    "name": "Las Vegas Raiders",
+    "aliases": [
+      "Las Vegas Raiders",
+      "Las Vegas",
+      "Raiders",
+      "LV"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:14",
+    "league": "nfl",
+    "name": "Los Angeles Rams",
+    "aliases": [
+      "Los Angeles Rams",
+      "Los Angeles",
+      "Rams",
+      "LAR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:15",
+    "league": "nfl",
+    "name": "Miami Dolphins",
+    "aliases": [
+      "Miami Dolphins",
+      "Miami",
+      "Dolphins",
+      "MIA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:16",
+    "league": "nfl",
+    "name": "Minnesota Vikings",
+    "aliases": [
+      "Minnesota Vikings",
+      "Minnesota",
+      "Vikings",
+      "MIN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:17",
+    "league": "nfl",
+    "name": "New England Patriots",
+    "aliases": [
+      "New England Patriots",
+      "New England",
+      "Patriots",
+      "NE"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:18",
+    "league": "nfl",
+    "name": "New Orleans Saints",
+    "aliases": [
+      "New Orleans Saints",
+      "New Orleans",
+      "Saints",
+      "NO"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:19",
+    "league": "nfl",
+    "name": "New York Giants",
+    "aliases": [
+      "New York Giants",
+      "New York",
+      "Giants",
+      "NYG"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:20",
+    "league": "nfl",
+    "name": "New York Jets",
+    "aliases": [
+      "New York Jets",
+      "New York",
+      "Jets",
+      "NYJ"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:21",
+    "league": "nfl",
+    "name": "Philadelphia Eagles",
+    "aliases": [
+      "Philadelphia Eagles",
+      "Philadelphia",
+      "Eagles",
+      "PHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:22",
+    "league": "nfl",
+    "name": "Arizona Cardinals",
+    "aliases": [
+      "Arizona Cardinals",
+      "Arizona",
+      "Cardinals",
+      "ARI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:23",
+    "league": "nfl",
+    "name": "Pittsburgh Steelers",
+    "aliases": [
+      "Pittsburgh Steelers",
+      "Pittsburgh",
+      "Steelers",
+      "PIT"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:24",
+    "league": "nfl",
+    "name": "Los Angeles Chargers",
+    "aliases": [
+      "Los Angeles Chargers",
+      "Los Angeles",
+      "Chargers",
+      "LAC"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:25",
+    "league": "nfl",
+    "name": "San Francisco 49ers",
+    "aliases": [
+      "San Francisco 49ers",
+      "San Francisco",
+      "49ers",
+      "SF"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:26",
+    "league": "nfl",
+    "name": "Seattle Seahawks",
+    "aliases": [
+      "Seattle Seahawks",
+      "Seattle",
+      "Seahawks",
+      "SEA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:27",
+    "league": "nfl",
+    "name": "Tampa Bay Buccaneers",
+    "aliases": [
+      "Tampa Bay Buccaneers",
+      "Tampa Bay",
+      "Buccaneers",
+      "TB"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:28",
+    "league": "nfl",
+    "name": "Washington Commanders",
+    "aliases": [
+      "Washington Commanders",
+      "Washington",
+      "Commanders",
+      "WSH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:29",
+    "league": "nfl",
+    "name": "Carolina Panthers",
+    "aliases": [
+      "Carolina Panthers",
+      "Carolina",
+      "Panthers",
+      "CAR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:30",
+    "league": "nfl",
+    "name": "Jacksonville Jaguars",
+    "aliases": [
+      "Jacksonville Jaguars",
+      "Jacksonville",
+      "Jaguars",
+      "JAX"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:33",
+    "league": "nfl",
+    "name": "Baltimore Ravens",
+    "aliases": [
+      "Baltimore Ravens",
+      "Baltimore",
+      "Ravens",
+      "BAL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nfl:34",
+    "league": "nfl",
+    "name": "Houston Texans",
+    "aliases": [
+      "Houston Texans",
+      "Houston",
+      "Texans",
+      "HOU"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:1",
+    "league": "nhl",
+    "name": "Boston Bruins",
+    "aliases": [
+      "Boston Bruins",
+      "Boston",
+      "Bruins",
+      "BOS"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:2",
+    "league": "nhl",
+    "name": "Buffalo Sabres",
+    "aliases": [
+      "Buffalo Sabres",
+      "Buffalo",
+      "Sabres",
+      "BUF"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:3",
+    "league": "nhl",
+    "name": "Calgary Flames",
+    "aliases": [
+      "Calgary Flames",
+      "Calgary",
+      "Flames",
+      "CGY"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:4",
+    "league": "nhl",
+    "name": "Chicago Blackhawks",
+    "aliases": [
+      "Chicago Blackhawks",
+      "Chicago",
+      "Blackhawks",
+      "CHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:5",
+    "league": "nhl",
+    "name": "Detroit Red Wings",
+    "aliases": [
+      "Detroit Red Wings",
+      "Detroit",
+      "Red Wings",
+      "DET"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:6",
+    "league": "nhl",
+    "name": "Edmonton Oilers",
+    "aliases": [
+      "Edmonton Oilers",
+      "Edmonton",
+      "Oilers",
+      "EDM"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:7",
+    "league": "nhl",
+    "name": "Carolina Hurricanes",
+    "aliases": [
+      "Carolina Hurricanes",
+      "Carolina",
+      "Hurricanes",
+      "CAR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:8",
+    "league": "nhl",
+    "name": "Los Angeles Kings",
+    "aliases": [
+      "Los Angeles Kings",
+      "Los Angeles",
+      "Kings",
+      "LA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:9",
+    "league": "nhl",
+    "name": "Dallas Stars",
+    "aliases": [
+      "Dallas Stars",
+      "Dallas",
+      "Stars",
+      "DAL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:10",
+    "league": "nhl",
+    "name": "Montreal Canadiens",
+    "aliases": [
+      "Montreal Canadiens",
+      "Montreal",
+      "Canadiens",
+      "MTL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:11",
+    "league": "nhl",
+    "name": "New Jersey Devils",
+    "aliases": [
+      "New Jersey Devils",
+      "New Jersey",
+      "Devils",
+      "NJ"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:12",
+    "league": "nhl",
+    "name": "New York Islanders",
+    "aliases": [
+      "New York Islanders",
+      "New York",
+      "Islanders",
+      "NYI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:13",
+    "league": "nhl",
+    "name": "New York Rangers",
+    "aliases": [
+      "New York Rangers",
+      "New York",
+      "Rangers",
+      "NYR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:14",
+    "league": "nhl",
+    "name": "Ottawa Senators",
+    "aliases": [
+      "Ottawa Senators",
+      "Ottawa",
+      "Senators",
+      "OTT"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:15",
+    "league": "nhl",
+    "name": "Philadelphia Flyers",
+    "aliases": [
+      "Philadelphia Flyers",
+      "Philadelphia",
+      "Flyers",
+      "PHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:16",
+    "league": "nhl",
+    "name": "Pittsburgh Penguins",
+    "aliases": [
+      "Pittsburgh Penguins",
+      "Pittsburgh",
+      "Penguins",
+      "PIT"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:17",
+    "league": "nhl",
+    "name": "Colorado Avalanche",
+    "aliases": [
+      "Colorado Avalanche",
+      "Colorado",
+      "Avalanche",
+      "COL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:18",
+    "league": "nhl",
+    "name": "San Jose Sharks",
+    "aliases": [
+      "San Jose Sharks",
+      "San Jose",
+      "Sharks",
+      "SJ"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:19",
+    "league": "nhl",
+    "name": "St. Louis Blues",
+    "aliases": [
+      "St. Louis Blues",
+      "St. Louis",
+      "Blues",
+      "STL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:20",
+    "league": "nhl",
+    "name": "Tampa Bay Lightning",
+    "aliases": [
+      "Tampa Bay Lightning",
+      "Tampa Bay",
+      "Lightning",
+      "TB"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:21",
+    "league": "nhl",
+    "name": "Toronto Maple Leafs",
+    "aliases": [
+      "Toronto Maple Leafs",
+      "Toronto",
+      "Maple Leafs",
+      "TOR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:22",
+    "league": "nhl",
+    "name": "Vancouver Canucks",
+    "aliases": [
+      "Vancouver Canucks",
+      "Vancouver",
+      "Canucks",
+      "VAN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:23",
+    "league": "nhl",
+    "name": "Washington Capitals",
+    "aliases": [
+      "Washington Capitals",
+      "Washington",
+      "Capitals",
+      "WSH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:25",
+    "league": "nhl",
+    "name": "Anaheim Ducks",
+    "aliases": [
+      "Anaheim Ducks",
+      "Anaheim",
+      "Ducks",
+      "ANA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:26",
+    "league": "nhl",
+    "name": "Florida Panthers",
+    "aliases": [
+      "Florida Panthers",
+      "Florida",
+      "Panthers",
+      "FLA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:27",
+    "league": "nhl",
+    "name": "Nashville Predators",
+    "aliases": [
+      "Nashville Predators",
+      "Nashville",
+      "Predators",
+      "NSH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:28",
+    "league": "nhl",
+    "name": "Winnipeg Jets",
+    "aliases": [
+      "Winnipeg Jets",
+      "Winnipeg",
+      "Jets",
+      "WPG"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:29",
+    "league": "nhl",
+    "name": "Columbus Blue Jackets",
+    "aliases": [
+      "Columbus Blue Jackets",
+      "Columbus",
+      "Blue Jackets",
+      "CBJ"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:30",
+    "league": "nhl",
+    "name": "Minnesota Wild",
+    "aliases": [
+      "Minnesota Wild",
+      "Minnesota",
+      "Wild",
+      "MIN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:37",
+    "league": "nhl",
+    "name": "Vegas Golden Knights",
+    "aliases": [
+      "Vegas Golden Knights",
+      "Vegas",
+      "Golden Knights",
+      "VGK"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:124292",
+    "league": "nhl",
+    "name": "Seattle Kraken",
+    "aliases": [
+      "Seattle Kraken",
+      "Seattle",
+      "Kraken",
+      "SEA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:nhl:129764",
+    "league": "nhl",
+    "name": "Utah Mammoth",
+    "aliases": [
+      "Utah Mammoth",
+      "Utah",
+      "Mammoth",
+      "UTAH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:3",
+    "league": "wnba",
+    "name": "Dallas Wings",
+    "aliases": [
+      "Dallas Wings",
+      "Dallas",
+      "Wings",
+      "DAL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:5",
+    "league": "wnba",
+    "name": "Indiana Fever",
+    "aliases": [
+      "Indiana Fever",
+      "Indiana",
+      "Fever",
+      "IND"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:6",
+    "league": "wnba",
+    "name": "Los Angeles Sparks",
+    "aliases": [
+      "Los Angeles Sparks",
+      "Los Angeles",
+      "Sparks",
+      "LA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:8",
+    "league": "wnba",
+    "name": "Minnesota Lynx",
+    "aliases": [
+      "Minnesota Lynx",
+      "Minnesota",
+      "Lynx",
+      "MIN"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:9",
+    "league": "wnba",
+    "name": "New York Liberty",
+    "aliases": [
+      "New York Liberty",
+      "New York",
+      "Liberty",
+      "NY"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:11",
+    "league": "wnba",
+    "name": "Phoenix Mercury",
+    "aliases": [
+      "Phoenix Mercury",
+      "Phoenix",
+      "Mercury",
+      "PHX"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:14",
+    "league": "wnba",
+    "name": "Seattle Storm",
+    "aliases": [
+      "Seattle Storm",
+      "Seattle",
+      "Storm",
+      "SEA"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:16",
+    "league": "wnba",
+    "name": "Washington Mystics",
+    "aliases": [
+      "Washington Mystics",
+      "Washington",
+      "Mystics",
+      "WSH"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:17",
+    "league": "wnba",
+    "name": "Las Vegas Aces",
+    "aliases": [
+      "Las Vegas Aces",
+      "Las Vegas",
+      "Aces",
+      "LV"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:18",
+    "league": "wnba",
+    "name": "Connecticut Sun",
+    "aliases": [
+      "Connecticut Sun",
+      "Connecticut",
+      "Sun",
+      "CON"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:19",
+    "league": "wnba",
+    "name": "Chicago Sky",
+    "aliases": [
+      "Chicago Sky",
+      "Chicago",
+      "Sky",
+      "CHI"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:20",
+    "league": "wnba",
+    "name": "Atlanta Dream",
+    "aliases": [
+      "Atlanta Dream",
+      "Atlanta",
+      "Dream",
+      "ATL"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:129689",
+    "league": "wnba",
+    "name": "Golden State Valkyries",
+    "aliases": [
+      "Golden State Valkyries",
+      "Golden State",
+      "Valkyries",
+      "GS"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:131935",
+    "league": "wnba",
+    "name": "Toronto Tempo",
+    "aliases": [
+      "Toronto Tempo",
+      "Toronto",
+      "Tempo",
+      "TOR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  },
+  {
+    "id": "espn:wnba:132052",
+    "league": "wnba",
+    "name": "Portland Fire",
+    "aliases": [
+      "Portland Fire",
+      "Portland",
+      "Fire",
+      "POR"
+    ],
+    "sourceUrl": "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/teams?limit=1000"
+  }
+]

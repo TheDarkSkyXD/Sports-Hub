@@ -14,8 +14,8 @@ import type { CandidateProbeResult } from '../lib/football/domain/ports.ts';
 const at = Date.parse('2026-10-04T17:00:00Z');
 const game: Game = { id: '10001', league: 'nfl', name: 'Denver Broncos at San Francisco 49ers',
   date: new Date(at).toISOString(), lifecycle: 'live', status: 'in', detail: 'Q1', redzone: false, partitions: ['nfl'],
-  home: { id: 'sf', name: 'San Francisco 49ers', short: '49ers', abbreviation: 'SF', color: '112233', score: '0' },
-  away: { id: 'den', name: 'Denver Broncos', short: 'Broncos', abbreviation: 'DEN', color: '332211', score: '0' } };
+  home: { id: 'espn:nfl:25', name: 'San Francisco 49ers', short: '49ers', abbreviation: 'SF', color: '112233', score: '0' },
+  away: { id: 'espn:nfl:7', name: 'Denver Broncos', short: 'Broncos', abbreviation: 'DEN', color: '332211', score: '0' } };
 async function drain() { for (let index = 0; index < 60; index++) await new Promise<void>(resolve => setImmediate(resolve)); }
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'working-feed-cache-')), path = join(directory, 'state.sqlite');
@@ -49,7 +49,7 @@ function fixture() {
     probeCandidate: async locator => { probes.push(locator); return probe(locator); },
   });
   return { path, probes, start, reads: () => ({ listingReads, detailReads }),
-    setClock: (value: number) => { clock = value; }, hide: () => { visible = false; },
+    setClock: (value: number) => { clock = value; }, hide: () => { visible = false; }, show: () => { visible = true; },
     setGames: (value: Game[]) => { current = value; }, setSources: (value: string[]) => { sourceIds = value; },
     setLocators: (value: CandidateLocator[]) => { locators = value; }, setScheduleFailure: (value: boolean) => { failSchedule = value; },
     setPartitions: (value: string[]) => { partitionIds = value; }, partitionResults,
@@ -213,16 +213,23 @@ test('stale saved proof excludes unverified sibling routes and yesterday live ga
       assert.equal(sessionReply.kind, 'session');
       if (sessionReply.kind === 'session') assert.equal(sessionReply.candidates.length, 1);
     }
-    await coordinator.stop(); run.setClock(at + 25 * 60 * 60_000); coordinator = run.start();
+    await coordinator.stop();
+    // Reading the board starts discovery, so the listing must already be gone.
+    run.hide(); run.setClock(at + 25 * 60 * 60_000); coordinator = run.start();
     assert.deepEqual((await snapshot(coordinator)).games.map(row => [row.gameId, row.candidates]), [[game.id, []]]);
     const board = await coordinator.command({ kind: 'board' });
     assert.equal(board.kind, 'board');
     if (board.kind === 'board') assert.equal(board.board.games.find(row => row.id === game.id), undefined);
     assert.equal((await coordinator.command({ kind: 'open', gameId: game.id, manual: false })).kind, 'error');
     assert.equal(run.probes.length, 2);
-    run.hide(); await coordinator.refresh(true); await drain();
-    assert.equal((await snapshot(coordinator)).games[0].candidates[0].availability.kind, 'playable');
-    assert.equal(run.probes.length, 3);
+    await coordinator.refresh(true); await drain();
+    const restored = (await snapshot(coordinator)).games[0].candidates;
+    assert.deepEqual(restored.map(row => [row.id, row.availability.kind]), [['fixture-0', 'playable']]);
+    assert.deepEqual(run.probes.slice(2), [{ provider: 'gooz', playerId: '100' }]);
+
+    run.show(); run.setClock(at + 26 * 60 * 60_000);
+    await coordinator.refresh(true); await drain();
+    assert.deepEqual((await snapshot(coordinator)).games[0].candidates.map(row => row.id).sort(), ['fixture-0', 'fixture-1']);
   } finally { await coordinator.stop(); run.cleanup(); }
 });
 
@@ -380,7 +387,11 @@ test('an unchanged fresh schedule restores saved feeds when Chicago midnight ope
     await coordinator.refresh(true);await drain();
     const candidates=(await snapshot(coordinator)).games.find(row=>row.gameId===game.id)?.candidates;
     assert.equal(candidates?.length,1);
-    assert.deepEqual(candidates[0].availability,{kind:'checking',progress:{kind:'deferred',since:Date.parse('2026-10-09T05:00:01Z'),retryAt:Date.parse('2026-10-09T05:01:01Z'),retryAfterMs:60_000}});
+    const since = Date.parse('2026-10-09T05:00:01Z');
+    const retryAt = since + 15 * 60_000;
+    assert.deepEqual(candidates[0].availability, {kind:'checking', progress:{
+      kind:'scheduled', since, retryAt, retryAfterMs:retryAt-since
+    }});
   }finally{await coordinator.stop();run.cleanup();}
 });
 
@@ -506,7 +517,7 @@ test('removed browser collectors cannot restore or rediscover cached catalog cho
             { id: 'provider-1', label: 'Public page', observedAt: at, destination: { kind: 'link', url: 'https://provider.example/watch/game-10001' } },
           ] } }],
       } }) : await coordinator.command({ kind: 'streameast-catalog', catalog: {
-        ...common, events: [{ ...event, url: 'https://v2.streameast.ga/nfl/denver-san-francisco/', espnEventId: game.id,
+        ...common, events: [{ ...event, url: 'https://v2.streameast.ga/nfl/denver-san-francisco/', espnEventId: null,
           detail: { kind: 'collected', at, servers: [{ id: '1', label: 'Free 1',
             url: 'https://v2.streameast.ga/nfl/denver-san-francisco/1', availability: { kind: 'free-channel', channelId: '33' } }] } }],
       } });

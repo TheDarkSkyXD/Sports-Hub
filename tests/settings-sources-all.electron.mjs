@@ -6,7 +6,7 @@ import path from 'node:path';
 import { _electron as electron } from 'playwright';
 import { prepareDevelopmentElectron } from '../scripts/electron-runtime.mjs';
 import { roomSources } from '../lib/football/domain/source-inventory.ts';
-import { SourcesSnapshotSchema } from '../lib/football/shared.ts';
+import { FeedHealthSchema, SourceSummarySchema, SourcesSnapshotSchema } from '../lib/football/shared.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const output = path.join(root, '.scratch', 'sources-all');
@@ -15,18 +15,53 @@ const buildId = randomUUID();
 const at = Date.now();
 const leagues = ['nfl', 'ncaaf', 'nba', 'wnba', 'nhl', 'mlb', 'f1', 'nascar-cup', 'nascar-truck', 'motogp', 'motorsport', 'ufc', 'boxing', 'wwe', 'tna', 'aew', 'wrestling'];
 const feeds = { kind: 'feeds', discovered: 1, mediaVerified: 0, decoded: 1, checking: 0 };
-const link = (id, league) => ({ title: `${id} listing`, url: `https://example.invalid/${id}`, gameId: id, league, observedAt: at, freshness: 'fresh' });
+const emptyHealth = FeedHealthSchema.parse({ counts: { available: 0, waiting: 0, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'no-current-feed' }, nextRetryAt: null });
+const availableHealth = FeedHealthSchema.parse({ counts: { available: 1, waiting: 0, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'available', count: 1 }, nextRetryAt: null });
+const waitingHealth = FeedHealthSchema.parse({ counts: { available: 0, waiting: 1, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'waiting', count: 1 }, nextRetryAt: null });
+const allHealth = FeedHealthSchema.parse({ counts: { available: 3, waiting: 1, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'available', count: 3 }, nextRetryAt: null });
+const mixedHealth = FeedHealthSchema.parse({ counts: { available: 1, waiting: 1, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'available', count: 1 }, nextRetryAt: null });
+const healthByGameId = new Map([
+  ['401', availableHealth], ['nba-402', waitingHealth], ['wwe-403', availableHealth], ['unknown-404', availableHealth],
+]);
+const summary = (status, attention, health, matchedGameCount) => SourceSummarySchema.parse({
+  status, attention, health, matchedGameCount, incomplete: false,
+});
+const sourceFacts = {
+  shared: { summary: summary('parsed', false, allHealth, 4), scopes: {
+    nfl: summary('parsed', false, availableHealth, 1), nba: summary('parsed', false, waitingHealth, 1),
+    wwe: summary('parsed', false, availableHealth, 1),
+  } },
+  'sportsurge-v2': { summary: summary('partial', true, mixedHealth, 2), scopes: {
+    nfl: summary('league-collected', false, availableHealth, 1), nba: summary('league-failed', true, waitingHealth, 1),
+  } },
+  wrestling: { summary: summary('parsed', false, availableHealth, 1), scopes: {
+    wwe: summary('parsed', false, availableHealth, 1),
+  } },
+};
+const link = (id, league) => ({ title: `${id} listing`, url: `https://example.invalid/${id}`, gameId: id, league, observedAt: at, freshness: 'fresh',
+  evidence: id === 'unmatched' ? { kind: 'pending' } : { kind: 'collected', checkedAt: at, candidateIds: [`${id}-feed`] },
+  health: healthByGameId.get(id) ?? emptyHealth, classification: league ? { kind: 'league', league } : { kind: 'other-event' } });
 const source = (id, name, supported, links) => ({
   id, name, catalogUrl: `https://example.invalid/${id}`, publicUrls: [], pending: false,
-  leagues: supported, scopes: supported.map(league => ({ league, read: { kind: 'complete', checkedAt: at }, eventCount: 1, feeds })),
+  leagues: supported, scopes: supported.map(league => ({ league, read: { kind: 'complete', checkedAt: at }, eventCount: 1, feeds,
+    summary: sourceFacts[id].scopes[league] })),
   collectionMode: 'compatible-feed-discovery', lastAttempt: { at, outcome: 'parsed' },
   listingCount: links.length, matchedGameCount: links.length, staleListingCount: 0, compatibleFeedCount: 1,
   freeChoiceCount: 1, workingChoiceCount: 1, unmatchedListingCount: 0, unmatchedReasons: [], links,
+  summary: sourceFacts[id].summary,
 });
 const game = (gameId, league, name, sourceIds, playable) => ({
   gameId, ...(league ? { league } : {}), name, date: new Date(at).toISOString(),
   sourceCount: sourceIds.length, uniqueFeedCount: playable ? 1 : 0, freeChoiceCount: 1,
   workingChoiceCount: playable ? 1 : 0, feeds, sharedRoutes: [],
+  health: healthByGameId.get(gameId), watchable: playable,
+  sources: sourceIds.map(sourceId => ({ sourceId, health: healthByGameId.get(gameId),
+    groupedEvidence: { kind: 'collected', checkedAt: at, candidateIds: [`${gameId}-feed`] } })),
   candidates: [{ id: `${gameId}-feed`, gameId, label: `${name} feed`, sourceIds, observedAt: at,
     availability: playable ? { kind: 'playable', checkedAt: at, proof: { kind: 'advancing-video', version: 1, startupMs: 500, observedMs: 3000, mediaAdvanceMs: 3000, presentedFrames: 90 } } : { kind: 'unknown' } }],
   sourceLinks: sourceIds.map(sourceId => ({ sourceId, ...link(gameId, league) })),
@@ -38,6 +73,12 @@ const catalogGame = (league, id, title) => ({
 const mixed = SourcesSnapshotSchema.parse({
   at, revision: 1, windowStartAt: at - 60_000, lastDiscoveryAt: at, browserCollectorsAvailable: true,
   scheduleScopes: leagues.map(league => ({ league, read: { kind: 'complete', checkedAt: at } })),
+  overview: ['all', ...leagues].map(scope => ({ scope,
+    gameCount: scope === 'all' ? 4 : scope === 'nfl' || scope === 'nba' || scope === 'wwe' ? 1 : 0,
+    unclassifiedGameCount: scope === 'all' ? 1 : 0,
+    health: scope === 'all' ? allHealth : scope === 'nba' ? waitingHealth : scope === 'nfl' || scope === 'wwe' ? availableHealth : emptyHealth,
+    scheduleComplete: true,
+  })),
   sources: [
     source('shared', 'Shared source', ['nfl', 'nba', 'wwe'], [link('401', 'nfl'), link('nba-402', 'nba'), link('wwe-403', 'wwe'), link('unknown-404', null), { ...link('unmatched', null), gameId: null }]),
     source('sportsurge-v2', 'Sportsurge V2', ['nfl', 'nba'], [link('401', 'nfl'), link('nba-402', 'nba')]),
@@ -127,10 +168,13 @@ try {
   await inventory.getByRole('searchbox', { name: 'Find a listed game' }).fill('');
   await inventory.getByRole('tablist', { name: 'League', exact: true }).evaluate(list => list.scrollIntoView({ block: 'start' }));
   await page.screenshot({ path: path.join(output, 'after.png') });
-  snapshot = { ...mixed, games: [], sources: [], scheduleScopes: [{ league: 'nfl', read: { kind: 'complete', checkedAt: at } }] };
+  snapshot = { ...mixed, games: [], sources: [], scheduleScopes: [{ league: 'nfl', read: { kind: 'complete', checkedAt: at } }],
+    overview: ['all', ...leagues].map(scope => ({ scope, gameCount: 0, unclassifiedGameCount: 0,
+      health: emptyHealth, scheduleComplete: scope === 'nfl' })) };
   await inventory.getByRole('button', { name: 'Reload status' }).click();
   await inventory.getByText(/schedule is incomplete\. No empty schedule has been confirmed/).waitFor();
-  snapshot = { ...snapshot, scheduleScopes: leagues.map(league => ({ league, read: { kind: 'complete', checkedAt: at } })) };
+  snapshot = { ...snapshot, scheduleScopes: leagues.map(league => ({ league, read: { kind: 'complete', checkedAt: at } })),
+    overview: snapshot.overview.map(row => ({ ...row, scheduleComplete: true })) };
   await inventory.getByRole('button', { name: 'Reload status' }).click();
   await inventory.getByText('No games or events today or tomorrow.', { exact: true }).waitFor();
   assert.deepEqual(errors, []);

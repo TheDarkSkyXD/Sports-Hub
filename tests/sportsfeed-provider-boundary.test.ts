@@ -17,7 +17,7 @@ const rejected=['https://attacker.example/payload','https://attacker.example/sab
   'https://goomdstea.click/admin?ch=11','https://goomdstea.click/stream.php?ch=11&redirect=1',
   'https://domainx.rest/admin/?7','https://domainx.rest/file/?7&redirect=1',
   'https://embed.st/admin/ppv-florida-panthers-vs-buffalo-sabres/1',
-  'https://trend48.st/admin/ppv-florida-panthers-vs-buffalo-sabres',
+  'https://trend8.st/admin/ppv-florida-panthers-vs-buffalo-sabres',
   'https://alphastreams.mom/2026/10/12/rangers-vs-canucks/'];
 
 test('SportsFeed preserves all22 captured published feeds in native resolution and playback policy',async()=>{

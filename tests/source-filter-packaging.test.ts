@@ -9,6 +9,22 @@ import {z} from 'zod';
 const require=createRequire(import.meta.url);
 const manifest=z.object({dependencies:z.record(z.string(),z.string()).optional()});
 
+test('the packaged Settings controller loads its shared contract and schema dependency',()=>{
+  const config=z.object({files:z.array(z.string())}).parse(require('js-yaml').load(readFileSync('electron-builder.yml','utf8')));
+  assert.ok(config.files.includes('lib/desktop-settings-contract.cjs'),'Package the Settings contract required at desktop startup');
+  assert.ok(config.files.includes('node_modules/zod/**'),'Package the schema runtime required by Settings');
+  const directory=mkdtempSync(join(tmpdir(),'settings-package-'));
+  try{
+    for(const file of ['desktop/settings-overlay.cjs','desktop/window-ui.cjs','lib/desktop-settings-contract.cjs']){
+      const destination=join(directory,file);mkdirSync(dirname(destination),{recursive:true});cpSync(file,destination);
+    }
+    const destination=join(directory,'node_modules/zod');mkdirSync(dirname(destination),{recursive:true});
+    cpSync(dirname(require.resolve('zod/package.json')),destination,{recursive:true});
+    const packaged=createRequire(join(directory,'verify.cjs'))('./desktop/settings-overlay.cjs');
+    assert.equal(typeof packaged.createSettingsOverlay,'function');
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
 test('the desktop allowlist packages the actual filter dependency graph and offline matcher',()=>{
   const config=z.object({files:z.array(z.string())}).parse(require('js-yaml').load(readFileSync('electron-builder.yml','utf8')));
   const directory=mkdtempSync(join(tmpdir(),'source-filter-package-'));

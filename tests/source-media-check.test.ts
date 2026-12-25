@@ -266,9 +266,11 @@ test('opening an unverified game requests its queued media check before older ba
   const pending: Array<{ locator: CandidateLocator; resolve: (result: CandidateProbeResult) => void }> = [];
   let clock = at;
   let requestedVisible = false;
+  const sources=listings.map(listing=>({id:listing.sourceId,url:`https://fixture.example/${listing.sourceId}`,
+    family:'fixture',parserVersion:1}));
   const coordinator = createFootballCoordinator(join(directory, 'state.sqlite'), {
     now: () => clock,
-    sources: listings.map(listing => ({ id: listing.sourceId, url: `https://fixture.example/${listing.sourceId}`, family: 'fixture' })),
+    sources,
     readSchedule: async partition => ({ games: partition.id === 'nfl' ? [background, requested] : [], league: partition.league, at: clock }),
     readHtml: async () => '<main>Published servers</main>',
     parseListings: source => ({ outcome: 'parsed', observations: listings.filter(listing =>
@@ -291,7 +293,10 @@ test('opening an unverified game requests its queued media check before older ba
     });
     assert.equal(pending.every(job => job.locator.provider === 'event-page' && job.locator.gameId === background.id), true);
     requestedVisible = true;
-    clock = at + 1_800_001;
+    clock = at + 1;
+    const requestedSource=sources.find(source=>source.id==='requested');
+    assert.ok(requestedSource);
+    requestedSource.parserVersion++;
     await coordinator.refresh(true);
     await until(async () => {
       const reply = await coordinator.command({ kind: 'sources' });

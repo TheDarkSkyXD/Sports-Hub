@@ -28,9 +28,18 @@ function isValueImport(statement) {
 }
 
 function localImports(source, from) {
-  return source.statements.flatMap(statement => {
-    if (!isValueImport(statement) || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) return [];
-    const specifier = statement.moduleSpecifier.text;
+  const specifiers = new Set();
+  function collect(node) {
+    if (isValueImport(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      specifiers.add(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments.length && ts.isStringLiteralLike(node.arguments[0])) {
+      specifiers.add(node.arguments[0].text);
+    }
+    ts.forEachChild(node, collect);
+  }
+  collect(source);
+  return [...specifiers].flatMap(specifier => {
     if (!specifier.startsWith('.') && !specifier.startsWith('@/')) return [];
     const resolved = ts.resolveModuleName(specifier, from, compilerOptions, ts.sys).resolvedModule;
     if (!resolved) return [];

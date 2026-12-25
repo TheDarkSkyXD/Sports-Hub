@@ -1,7 +1,8 @@
 const { net: chromiumNet, session } = require('electron');
-const { randomUUID } = require('node:crypto');
+const { randomUUID,randomBytes } = require('node:crypto');
 const {sourceRequestAllowed,createNetworkBudget,createPinnedProxy}=require('./source-network.cjs');
 const {decodeWrappedMedia,isWrappedMediaPrefix,MAX_INPUT_BYTES}=require('./wrapped-media.cjs');
+const {validByteRange}=require('../native/collector/bridge.cjs');
 const verificationPolicy=require('../lib/playback/verification-policy.json');
 
 const MAX_BYTES = 64 * 1024 * 1024;
@@ -28,18 +29,12 @@ function allowedMediaUrl(value, validateUrl) {
   return url || null;
 }
 
-function validRange(value) {
-  if (value === undefined) return true;
-  const match = typeof value === 'string' && /^bytes=(\d*)-(\d*)$/.exec(value);
-  if (!match || !match[1] && !match[2]) return false;
-  return !match[1] ? BigInt(match[2]) > 0n : !match[2] || BigInt(match[1]) <= BigInt(match[2]);
-}
-
-function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, sessions = session, idleMs = IDLE_MS }) {
+function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, sessions = session, idleMs = IDLE_MS,diagnostics }) {
   const capabilities = new Map();
   const partitions = [];
   const partitionPrefix = `observed-media-${randomUUID()}`;
   let stopped = false;
+  let requestSequence=0;
 
   function cleaning(partition, generation) {
     return partition.state === 'cleaning' && partition.generation === generation;
@@ -103,7 +98,7 @@ function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, s
     entry.timer.unref();
   }
 
-  async function register({ url, kind, userAgent, origin, requestReferer, mediaCookie }) {
+  async function register({ url, kind, userAgent, origin, requestReferer, mediaCookie },traceId) {
     if (stopped) return null;
     const root = validateUrl(url);
     if (!root) throw new Error('Observed media URL is invalid');
@@ -118,7 +113,9 @@ function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, s
     const generation = ++partition.generation;
     const id = randomUUID();
     const mediaSession = partition.session;
-    const entry = { id, partition, generation, cookieOrigin: root.origin,progressiveUrl:['progressive','flv','mpegts'].includes(kind)?root.href:null,
+    const entry = { id, partition, generation,
+      traceId:typeof traceId==='string'&&/^[a-f0-9]{64}$/.test(traceId)?traceId:randomBytes(32).toString('hex'),
+      cookieOrigin: root.origin,progressiveUrl:['progressive','flv','mpegts'].includes(kind)?root.href:null,
       session: mediaSession, requests: new Set(), proxy: null, timer: null,
       headers: { 'User-Agent': userAgent, Accept: '*/*', ...(origin ? { Origin: origin } : {}),
         ...(requestReferer ? { Referer: requestReferer } : {}) } };
@@ -147,7 +144,7 @@ function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, s
   function read(id, value, range, response) {
     const entry = capabilities.get(id);
     const url = entry && allowedMediaUrl(value, validateUrl);
-    if (!url || !validRange(range)) {
+    if (!url || (range !== undefined && (typeof range !== 'string' || !validByteRange(range)))) {
       response.writeHead(404); response.end(); return;
     }
     if (entry.requests.size >= 8) { response.writeHead(429); response.end(); return; }
@@ -156,6 +153,10 @@ function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, s
     const observedOrigin = url.origin === entry.cookieOrigin;
     const request = network.request({ url: url.href, session: entry.session, method: 'GET', redirect: 'manual',
       useSessionCookies: observedOrigin, referrerPolicy: observedOrigin ? 'unsafe-url' : 'strict-origin-when-cross-origin' });
+    const diagnostic=diagnostics?.begin('replay',entry.traceId);
+    requestSequence=requestSequence%Number.MAX_SAFE_INTEGER+1;
+    const details={id:requestSequence,url:url.href,resourceType:'media'};
+    diagnostic?.network('request',details);
     entry.requests.add(request);
     for (const [name, value] of Object.entries(entry.headers)) {
       if (name === 'Referer') {
@@ -169,20 +170,25 @@ function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, s
       else callback();
     });
     let timer;
-    const armTimer=()=>{clearTimeout(timer);timer=setTimeout(()=>request.abort(),30000);};
+    let timedOut=false;
+    const armTimer=()=>{clearTimeout(timer);timer=setTimeout(()=>{timedOut=true;request.abort();},30000);};
     armTimer();
     const decoding=new AbortController();
     let finished = false;
-    const finish = () => {
+    const finish = (result=null) => {
       if (finished) return false;
       finished = true;
+      diagnostic?.finish(result);
       clearTimeout(timer);
       decoding.abort();
       entry.requests.delete(request);
       return true;
     };
-    const fail = () => {
-      if (!finish()) return;
+    const fail = error => {
+      if(finished)return;
+      diagnostic?.network('error',{...details,error:typeof error?.message==='string'?error.message:'net::ERR_ABORTED'});
+      const reason=!capabilities.has(id)?'cancelled':timedOut?'timeout':'upstream';
+      if (!finish({kind:reason==='cancelled'?'cancelled':'failed',reason,...(!response.headersSent?{statusCode:502}:{})})) return;
       if (!response.headersSent) { response.writeHead(502); response.end(); }
       else response.destroy();
     };
@@ -190,10 +196,13 @@ function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, s
     request.on('error', fail);
     request.on('abort', fail);
     request.on('redirect', (status, _method, location) => {
-      if (!finish()) return;
+      if(finished)return;
+      diagnostic?.network('redirect',{...details,statusCode:status,redirectURL:location});
+      if (!finish({kind:'completed',statusCode:status})) return;
       response.writeHead(status, { Location: location }); response.end(); request.abort();
     });
     request.on('response', incoming => {
+      if(!finished)diagnostic?.network('response',{...details,statusCode:incoming.statusCode});
       const headers = {};
       for (const name of ['content-type', 'content-range', 'accept-ranges', 'location',...(progressive?['content-length']:[])]) {
         const value = incoming.headers[name];
@@ -218,18 +227,21 @@ function createObservedMedia({ pinAddress, validateUrl, network = chromiumNet, s
         if(mode==='stream'){forward(chunk);return;}
         chunks.push(chunk);
         if(mode==='probe'&&bytes>=12){mode=isWrappedMediaPrefix(Buffer.concat(chunks,bytes))?'wrapped':'stream';if(mode==='stream')flush();}
-        if(mode==='wrapped'&&bytes>MAX_INPUT_BYTES){if(finish()){response.writeHead(422);response.end();request.abort();}}
+        if(mode==='wrapped'&&bytes>MAX_INPUT_BYTES){if(finish({kind:'conversion-failed',reason:'conversion',statusCode:422})){response.writeHead(422);response.end();request.abort();}}
       });
       incoming.on('end', async() => {
         if(finished)return;
+        diagnostic?.network('completed',{...details,statusCode:incoming.statusCode});
+        const result={kind:incoming.statusCode>=400?'failed':'completed',statusCode:incoming.statusCode,
+          ...(incoming.statusCode>=400?{reason:'upstream-http'}:{})};
         if(mode==='probe'){mode=isWrappedMediaPrefix(Buffer.concat(chunks,bytes))?'wrapped':'stream';if(mode==='stream')flush();}
-        if(mode==='stream'){if(finish()){if(!response.headersSent)response.writeHead(incoming.statusCode,headers);response.end();}return;}
+        if(mode==='stream'){if(finish(result)){if(!response.headersSent)response.writeHead(incoming.statusCode,headers);response.end();}return;}
         try{
           const body=Buffer.concat(chunks,bytes),decoded=await decodeWrappedMedia(body,decoding.signal);
           if(finished)return;
           if(decoded!==body){headers['content-type']='video/mp2t';headers['content-length']=String(decoded.length);delete headers['content-range'];delete headers['accept-ranges'];delete headers['content-encoding'];}
-          if(finish()){response.writeHead(incoming.statusCode,headers);response.end(decoded);}
-        }catch{if(finish()){response.writeHead(422);response.end();request.abort();}}
+          if(finish(result)){response.writeHead(incoming.statusCode,headers);response.end(decoded);}
+        }catch{if(finish({kind:'conversion-failed',reason:'conversion',statusCode:422})){response.writeHead(422);response.end();request.abort();}}
       });
     });
     request.end();

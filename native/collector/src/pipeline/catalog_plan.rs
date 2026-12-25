@@ -2,13 +2,14 @@ use super::{
     catalog::*,
     domain,
     matching::{
-        FinishedGameMatcher, MatchMode, SourceEventEvidence, SourceEventMatcher,
+        FinishedGameMatcher, GamePreparation, MatchMode, SourceEventMatcher,
         detail_candidate_game_ids,
     },
     model::*,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 pub fn publication_identity(event: &Value) -> String {
     json!([
@@ -112,8 +113,15 @@ pub fn browser_operation(operation: &str, args: &Value) -> Result<Value, String>
         "browserCategoryDeadline" => json!(super::views::browser_category_deadline(
             &args[0],
             text(&args[1]),
-            &decode::<Vec<Game>>(&args[2])?,
-            number(&args[3])
+            &domain::DiscoverySchedule::new(
+                &decode::<Vec<Game>>(&args[2])?,
+                number(&args[3]),
+                &if args[4].is_null() {
+                    BTreeSet::new()
+                } else {
+                    decode(&args[4])?
+                },
+            )
         )?),
         "retainedBrowserPublication" => retained_publication(
             &args[0],
@@ -141,16 +149,25 @@ fn eligible(game: &Game, now: i64) -> bool {
     domain::feed_eligible(game, now) || domain::combat_listing_feed_eligible(game, now)
 }
 
-pub fn polling_plan(
+pub(super) struct Schedule<'a> {
+    pub preparation: &'a Arc<GamePreparation>,
+    pub details: Arc<super::observations::Details>,
+    pub forced: &'a BTreeSet<String>,
+    pub coverage: Vec<League>,
+    pub at: i64,
+    pub uncovered: BTreeSet<String>,
+}
+
+pub(super) fn polling_plan(
     kind: &str,
     incoming: &Value,
     history: &Value,
-    games: &[Game],
-    details: &[DetailEvidence],
-    forced: &HashSet<String>,
-    coverage: &[League],
-    at: i64,
+    schedule: &Schedule<'_>,
 ) -> Result<Value, String> {
+    let preparation = schedule.preparation;
+    let at = schedule.at;
+    let uncovered = &schedule.uncovered;
+    let games = preparation.games();
     let previous = histories(history)
         .into_iter()
         .filter(|row| row["catalog"]["runId"] != incoming["runId"])
@@ -168,44 +185,39 @@ pub fn polling_plan(
     } else {
         incoming
     };
+    let discovery = domain::DiscoverySchedule::new(games, at, uncovered);
     let mut next = i64::MAX;
     if let Some(categories) = snapshot["categories"].as_object() {
         for (league, _) in categories {
             next = next.min(super::views::browser_category_deadline(
-                snapshot, league, games, at,
+                snapshot, league, &discovery,
             )?);
         }
     }
-    let details: HashMap<_, _> = details
-        .iter()
-        .map(|row| (row.observation_id.as_str(), row))
-        .collect();
     let game_index: HashMap<_, _> = games.iter().map(|game| (game.id.as_str(), game)).collect();
-    let mut matcher = SourceEventMatcher::new(games, MatchMode::Current);
+    let mut matcher =
+        SourceEventMatcher::with_preparation(Arc::clone(preparation), MatchMode::Current);
     for event in rows(&snapshot["events"]) {
         let category = &snapshot["categories"][text(&event["league"])];
         if category["kind"] != "collected" {
             continue;
         }
         let observation = event_observation(kind, event, number(&category["at"]))?;
-        let decision = matcher.match_event(
-            &observation,
-            &decode(&event_evidence(kind, event, at))?,
-            at,
-            None,
-        );
+        let decision =
+            matcher.match_event(&observation, &event_evidence(kind, event, at), at, None);
         let game = decision
             .match_result()
             .game_id()
             .and_then(|id| game_index.get(id).copied());
         if let Some(game) = game.filter(|game| eligible(game, at)) {
-            next = next.min(if forced.contains(&observation.id) {
+            next = next.min(if schedule.forced.contains(&observation.id) {
                 at
             } else {
                 domain::browser_event_deadline(
-                    details.get(observation.id.as_str()).copied(),
+                    schedule.details.get(&observation.id),
                     Some(game),
                     at,
+                    uncovered.contains(&game.id),
                 )
             });
         }
@@ -222,12 +234,12 @@ pub fn polling_plan(
     };
     let prior = &previous["catalog"];
     let mut categories = Vec::new();
-    for league in coverage {
+    for league in &schedule.coverage {
         let league = encode(league)?;
         let name = text(&league);
         let category = &prior["categories"][name];
         if category["kind"] == "collected"
-            && super::views::browser_category_deadline(prior, name, games, at)? > at
+            && super::views::browser_category_deadline(prior, name, &discovery)? > at
             && !rows(&prior["rejectedGames"])
                 .iter()
                 .any(|event| event["league"] == league)
@@ -257,21 +269,16 @@ pub fn polling_plan(
     Ok(plan)
 }
 
-pub fn catalog_plan(
+pub(super) fn catalog_plan(
     kind: &str,
     incoming: &Value,
     history: &Value,
-    games: &[Game],
     bindings: &[SourceEventBinding],
-    details: &[DetailEvidence],
-    _pinned: &BTreeMap<String, Vec<String>>,
-    forced: &HashSet<String>,
-    coverage: &[League],
-    at: i64,
+    schedule: &Schedule<'_>,
 ) -> Result<Value, String> {
-    let mut plan = polling_plan(
-        kind, incoming, history, games, details, forced, coverage, at,
-    )?;
+    let preparation = schedule.preparation;
+    let at = schedule.at;
+    let mut plan = polling_plan(kind, incoming, history, schedule)?;
     let mut planning = incoming.clone();
     if !plan["reuseCategories"].is_null() {
         for category in rows(&plan["reuseCategories"]["categories"]) {
@@ -280,15 +287,13 @@ pub fn catalog_plan(
         }
         planning["events"] = plan["reuseCategories"]["events"].clone();
     }
-    let finished = FinishedGameMatcher::new(games);
-    let mut matcher = SourceEventMatcher::new(games, MatchMode::InventoryLive);
+    let games = preparation.games();
+    let finished = FinishedGameMatcher::with_preparation(Arc::clone(preparation));
+    let mut matcher =
+        SourceEventMatcher::with_preparation(Arc::clone(preparation), MatchMode::InventoryLive);
     let mut excluded = Vec::new();
     let mut reuse = Vec::new();
     let mut bytes = 2;
-    let evidence: HashMap<_, _> = details
-        .iter()
-        .map(|row| (row.observation_id.as_str(), row))
-        .collect();
     for event in rows(&planning["events"]) {
         let category = &planning["categories"][text(&event["league"])];
         let observed_at = if category["kind"] == "pending" {
@@ -297,7 +302,7 @@ pub fn catalog_plan(
             number(&category["at"])
         };
         let observation = event_observation(kind, event, observed_at)?;
-        let event_evidence: SourceEventEvidence = decode(&event_evidence(kind, event, at))?;
+        let event_evidence = event_evidence(kind, event, at);
         let decision = matcher.match_event(&observation, &event_evidence, at, None);
         let listing = matcher.match_event(
             &observation,
@@ -326,7 +331,7 @@ pub fn catalog_plan(
         }
         if event["detail"]["kind"] != "pending"
             || category["kind"] != "collected"
-            || forced.contains(&observation.id)
+            || schedule.forced.contains(&observation.id)
         {
             continue;
         }
@@ -348,9 +353,10 @@ pub fn catalog_plan(
         let game = games.iter().find(|game| game.id == game_id);
         if at
             >= domain::browser_event_deadline(
-                evidence.get(observation.id.as_str()).copied(),
+                schedule.details.get(&observation.id),
                 game,
                 at,
+                game.is_some_and(|game| schedule.uncovered.contains(&game.id)),
             )
         {
             continue;
@@ -403,6 +409,34 @@ pub fn catalog_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn polling_multiple_categories_checks_each_game_once() {
+        let corpus: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/rust-pipeline-views.json"
+        ))
+        .unwrap();
+        let input = &corpus["cases"][0]["input"];
+        let games: Vec<Game> = decode(&input["games"]).unwrap();
+        let preparation = Arc::new(GamePreparation::new(&games));
+        let at = number(&input["at"]);
+        let incoming = json!({"sequence":1, "events":[], "categories":{
+            "nba":{"kind":"collected","at":at},
+            "nfl":{"kind":"collected","at":at}
+        }});
+        let schedule = Schedule {
+            preparation: &preparation,
+            details: Default::default(),
+            forced: &BTreeSet::new(),
+            coverage: vec![League::Nba, League::Nfl],
+            at,
+            uncovered: BTreeSet::from(["100".into()]),
+        };
+        domain::FEED_ELIGIBILITY_READS.set(0);
+        let plan = polling_plan("sportsurge-v2", &incoming, &Value::Null, &schedule).unwrap();
+        assert_eq!(plan["nextSweepAt"], at + domain::UNCOVERED_DISCOVERY_MS);
+        assert_eq!(domain::FEED_ELIGIBILITY_READS.get(), games.len());
+    }
+
     #[test]
     fn frozen_browser_helpers() {
         let corpus: Value =

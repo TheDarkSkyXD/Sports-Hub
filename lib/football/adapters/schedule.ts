@@ -1,7 +1,21 @@
 import {z} from 'zod';
 import {createNativeSchedule,pipelineDomain,type NativeSchedule} from '../../../native/collector/bridge.cjs';
-import {GameSchema,LeagueSchema,SeasonMembershipSchema} from '../shared.ts';
+import {GameSchema,LeagueSchema,ScheduleGameSchema,SeasonMembershipSchema,type League} from '../shared.ts';
 import type {ScheduleProgress,ScheduleResult,ScheduleSource} from '../domain/ports.ts';
+
+const scoreboardGames = z.array(ScheduleGameSchema);
+
+export function parseScoreboard(data: unknown, league: League = 'nfl') {
+  return scoreboardGames.parse(JSON.parse(pipelineDomain('parseScoreboard', JSON.stringify([data, league]))));
+}
+
+export function scoreboardWeek(data: unknown) {
+  return z.number().int().nullable().parse(JSON.parse(pipelineDomain('scoreboardWeek', JSON.stringify([data])))) ?? undefined;
+}
+
+export function scoreboardFeedData(data: unknown, format: 'site' | 'cdn'): unknown {
+  return JSON.parse(pipelineDomain('scoreboardFeedData', JSON.stringify([data, format])));
+}
 
 const ScheduleSourceSchema=z.object({id:z.string(),league:LeagueSchema,sport:z.enum(['football','basketball','hockey','baseball','racing','mma']).optional(),path:z.string(),group:z.string().nullable()});
 export const SCHEDULES=z.array(ScheduleSourceSchema).parse(JSON.parse(pipelineDomain('defaultSchedules','[]')));
@@ -41,7 +55,7 @@ export function readSchedule(source:ScheduleSource,now:number,signal:AbortSignal
 export function readSeasonMembership(season:number,signal:AbortSignal) {
   return request(clientFor(signal),signal,id=>clientFor(signal).membership(season,id),SeasonMembershipSchema);
 }
-export type ScheduleFixtureScript={url:string;status?:number;body?:string;failure?:{message:string;retryAfterMs?:number};delayMs?:number;pending?:boolean;gate?:string;chunks?:{body:string;delayMs?:number}[]};
+export type ScheduleFixtureScript={url:string;clockMs?:number;status?:number;body?:string;failure?:{message:string;retryAfterMs?:number};delayMs?:number;pending?:boolean;gate?:string;chunks?:{body:string;delayMs?:number}[]};
 export function createFixtureSchedule() {
   const native=createNativeSchedule(true);
   return {

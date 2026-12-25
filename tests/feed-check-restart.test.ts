@@ -10,7 +10,7 @@ import type {MatchupGame} from '../lib/football/shared.ts';
 
 const at=Date.parse('2026-10-18T16:00:00Z');
 const game:MatchupGame={id:'10001',league:'nfl',name:'Denver Broncos at San Francisco 49ers',
-  date:new Date(at+3600000).toISOString(),lifecycle:'scheduled',status:'pre',detail:'Scheduled',
+  date:new Date(at+20*60_000).toISOString(),lifecycle:'scheduled',status:'pre',detail:'Scheduled',
   redzone:false,partitions:['nfl'],
   home:{name:'San Francisco 49ers',short:'49ers',abbreviation:'SF',color:'112233',score:null},
   away:{name:'Denver Broncos',short:'Broncos',abbreviation:'DEN',color:'332211',score:null}};
@@ -19,7 +19,7 @@ async function drain(){for(let turn=0;turn<60;turn++)await new Promise<void>(res
 
 function start(path:string,options:{now?:number;route?:string;home?:string;persistable?:boolean}={}){
   let now=options.now??at;
-  const current={...game,date:new Date(now+3600000).toISOString(),
+  const current={...game,date:new Date(now+20*60_000).toISOString(),
     ...(options.home?{home:{...game.home,name:options.home},name:`Denver Broncos at ${options.home}`}:{})};
   const calls:string[]=[];
   let finish:(result:CandidateProbeResult)=>void=()=>{throw new Error('No check is active');};

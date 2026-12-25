@@ -13,7 +13,7 @@ const proof={kind:'advancing-video' as const,version:1 as const,startupMs:3000,
   observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4};
 const drain=async()=>{for(let index=0;index<100;index++)await new Promise<void>(resolve=>setImmediate(resolve));};
 
-function fixture(count:number,probeCandidate:FootballDependencies['probeCandidate']){
+function fixture(count:number,probeCandidate?:FootballDependencies['probeCandidate']){
   let now=at;
   const games:Game[]=Array.from({length:count},(_,index)=>({id:String(100+index),league:'nfl',
     name:`Away ${index} at Home ${index}`,date:new Date(at).toISOString(),status:'in',lifecycle:'live',
@@ -58,6 +58,39 @@ test('the configured playback checks start before a slow check releases its slot
     assert.equal(running,capacity);
     assert.equal(peak,capacity);
   }finally{for(const release of releases)release();await run.stop();}
+});
+
+test('a staged check releases each target once after failed preparation or successful decoding',async t=>{
+  for(const [key,value] of Object.entries({SUNDAY_ROOM_APP_ORIGIN:'http://app.test',
+    SUNDAY_ROOM_SPORTSURGE_OBSERVER_ORIGIN:'http://observer.test',SUNDAY_ROOM_CONTROL_TOKEN:'fixture'})){
+    const previous=process.env[key];process.env[key]=value;
+    t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+  }
+  const released:string[]=[],decoded:string[]=[];
+  t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const path=new URL(input instanceof Request?input.url:input).pathname;
+    if(path==='/api/stream/100/presentation')return Response.json({kind:'prepared'});
+    if(path==='/api/stream/101/presentation')return Response.json({outcome:{kind:'deferred',reason:'upstream',retryAfterMs:30000}},{status:503});
+    const target:unknown=JSON.parse(String(init?.body));
+    assert.ok(target&&typeof target==='object'&&'gameId' in target&&typeof target.gameId==='string');
+    if(path==='/verify'){
+      decoded.push(target.gameId);
+      return Response.json({kind:'playable',proof});
+    }
+    assert.equal(path,'/api/internal/revoke-verification');
+    released.push(target.gameId);
+    return new Response(null,{status:204});
+  });
+  const run=fixture(2);
+  try{
+    await run.coordinator.refresh(true);await drain();
+    assert.deepEqual(decoded,['100']);
+    assert.deepEqual(released.sort(),['100','101']);
+    const reply=await run.coordinator.command({kind:'sources'});
+    assert.equal(reply.kind,'sources');
+    if(reply.kind==='sources')assert.deepEqual(reply.snapshot.games.filter(row=>
+      row.candidates.some(candidate=>candidate.availability.kind==='playable')).map(row=>row.gameId),['100']);
+  }finally{await run.stop();}
 });
 
 test('a local capacity wait retries after two seconds instead of waiting five minutes',async()=>{

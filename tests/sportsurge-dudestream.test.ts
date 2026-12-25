@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import test from 'node:test';
-import {publishedFootballMatchup} from '../lib/playback/providers/sportsurge-matchup.ts';
+import {publishedFootballMatchup} from '../lib/playback/identity.ts';
 import {sportsurgeV2Provider} from '../lib/playback/providers/sportsurge-v2.ts';
 
 const source='https://dudestream1.com/abc1234';
@@ -69,6 +69,18 @@ test('one positively identified Dudestream CFB server opens inside its exact pub
     assert.equal(playback.root.identity,'https://cdn.example/live/index.m3u8');
     assert.deepEqual(requests,[{url:player,purpose:'probe',embeddedEventUrl:parent}]);
     playback.close();
+  });
+});
+
+test('the current Dudestream frame keeps its canonical parent and both participants',async()=>{
+  const frame=player.replace('embedsports.me','sportsframe.me');
+  const request=requester(parentHtml('Jacksonville State vs Kennesaw State',[frame]),
+    playerHtml('Jacksonville State vs Kennesaw State'));
+  await withObserver(async requests=>{
+    const playback=await sportsurgeV2Provider(url=>request(url.href===frame?new URL(player):url))
+      .open(locator,new AbortController().signal,'probe');
+    try{assert.deepEqual(requests,[{url:frame,purpose:'probe',embeddedEventUrl:parent}]);}
+    finally{playback.close();}
   });
 });
 

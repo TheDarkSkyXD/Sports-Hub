@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {createRequire} from 'node:module';
 import {test} from 'node:test';
-import {runInNewContext} from 'node:vm';
-import {z} from 'zod';
+import {nativePlayback} from '../native/collector/bridge.cjs';
 import {compatiblePlayers} from '../lib/football/adapters/sources.ts';
 import type {CandidateLocator,Observation} from '../lib/football/shared.ts';
 import {validEventPagePair} from '../lib/playback/providers/event-page-policy.ts';
@@ -96,16 +93,15 @@ test('the Foxiy provider uses the existing static player path and honors cancell
 });
 
 test('the observer gives only exact Foxiy and Fxtrend PPV players the existing larger frame budget',()=>{
-  const observerFile=new URL('../desktop/sportsurge-observer.cjs',import.meta.url);
-  const observerRequire=createRequire(observerFile);
-  const entry=z.function().args(z.string()).returns(z.boolean()).parse(runInNewContext(
-    `${readFileSync(observerFile,'utf8')}\nfxtrendPpvEntry;`,{
-      require:(id:string)=>id==='electron'?{}:observerRequire(id),module:{exports:{}},exports:{},URL,
-    }));
+  const {observerFrameLimit} = nativePlayback();
+  assert.equal(observerFrameLimit('https://embed.sportspatrika.com/live/embed.php?ch=es123',false),64);
+  assert.equal(observerFrameLimit('https://embed.st/embed/alpha/abc/1',false),64);
+  assert.equal(observerFrameLimit('https://embed.st/embed/alpha/abc/1?site=1',false),32);
+  assert.equal(observerFrameLimit(server,true),64);
   for(const host of ['foxiy.st','fxtrend.st']){
     const page=`https://${host}/event/ppv-golden-state-warriors-vs-portland-trail-blazers/vertex/1`;
-    assert.equal(entry(page),true);
+    assert.equal(observerFrameLimit(page,false),64);
     for(const invalid of [server.replace('foxiy.st',host),page.replace(host,`${host}.evil.test`),`${page}?player=1`,
-      page.replace('/vertex/1','/admin/1')])assert.equal(entry(invalid),false);
+      page.replace('/vertex/1','/admin/1')])assert.equal(observerFrameLimit(invalid,false),32);
   }
 });

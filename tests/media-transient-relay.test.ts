@@ -22,7 +22,7 @@ async function relay(role:'index'|'playlist'|'media',read:ProviderResource['read
     assert.equal(index.status,200);
     const token=/\/api\/stream\/media\/([a-f0-9]+)/.exec(await index.text())?.[1];assert.ok(token);
     return await streamToken(token,null,new AbortController().signal,send);
-  }finally{revokeVerificationTarget(target.sessionId,0);}
+  }finally{await revokeVerificationTarget(target.sessionId,0);}
 }
 
 test('the relay returns the reported acquisition phase and retry as a structured final outcome',async()=>{
@@ -98,7 +98,7 @@ test('verification reads defer above the bounded response-body capacity',async()
     assert.equal(overflow.headers.get('Retry-After'),'2');
   }finally{
     controllers.forEach(controller=>controller.abort());
-    targets.forEach(target=>revokeVerificationTarget(target.sessionId,0));
+    await Promise.all(targets.map(target=>revokeVerificationTarget(target.sessionId,0)));
     await Promise.allSettled(pending);
   }
 });
@@ -132,7 +132,7 @@ test('observer service capacity reaches the relay and checker as a two-second de
     assert.equal(relayStatus,429);assert.equal(relayRetry,'2');
     assert.deepEqual(result,{kind:'deferred',reason:'capacity',retryAfterMs:2000});
   }finally{
-    revokeVerificationTarget(target.sessionId,0);
+    await revokeVerificationTarget(target.sessionId,0);
     for(const [key,value] of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;
     server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));
   }

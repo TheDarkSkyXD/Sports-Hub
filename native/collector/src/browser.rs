@@ -362,6 +362,15 @@ pub fn sportsurge_category(
     league: League,
     registry: &SourceRegistry,
 ) -> CategoryResult<SportsurgeEvent> {
+    sportsurge_category_doc(&HtmlDoc::parse(html), html, league, registry)
+}
+
+pub(crate) fn sportsurge_category_doc(
+    doc: &HtmlDoc,
+    html: &str,
+    league: League,
+    registry: &SourceRegistry,
+) -> CategoryResult<SportsurgeEvent> {
     let failed = |reason| CategoryResult {
         failure: Some(reason),
         events: Vec::new(),
@@ -371,7 +380,6 @@ pub fn sportsurge_category(
     if category(registry, BrowserKind::Sportsurge, league).is_none() {
         return failed(BrowserFailure::ParserChanged);
     }
-    let doc = HtmlDoc::parse(html);
     let Some(container) = doc.select("#match-list-container").into_iter().next() else {
         return failed(blocked_reason(html));
     };
@@ -738,6 +746,14 @@ pub fn streameast_category(
         if motorsport && attr(card, "data-sport-tag") != Some("motorsport") {
             continue;
         }
+        // Team pages also list channel cards such as NFL RedZone: a bare event link with no matchup.
+        if !motorsport
+            && card.value().name() == "a"
+            && has_class(card, "m-card--event")
+            && attr(card, "data-team-names").is_none()
+        {
+            continue;
+        }
         let link = if motorsport {
             (card.value().name() == "a" && has_class(card, "m-card--event")).then_some(card)
         } else {
@@ -874,41 +890,67 @@ pub fn streameast_category(
     result
 }
 
-fn free_rows<'a>(doc: &'a HtmlDoc) -> Vec<ElementRef<'a>> {
-    doc.select(".stream-alt-list a.stream-alt-item")
-        .into_iter()
-        .filter(|node| {
-            !has_class(*node, "stream-alt-item-pro")
-                && select(*node, ".stream-alt-pro-icon").is_empty()
-                && !select(*node, ".stream-alt-free-badge").is_empty()
-        })
-        .collect()
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ServerKind {
+    Free,
+    Unknown,
+    Premium,
+}
+
+struct ServerRow<'a> {
+    node: ElementRef<'a>,
+    target: Option<(String, String)>,
+    kind: ServerKind,
+}
+
+fn server_rows<'a>(doc: &'a HtmlDoc, event: &StreameastEvent) -> Vec<ServerRow<'a>> {
+    let mut rows = Vec::<ServerRow>::new();
+    let mut positions = HashMap::<String, usize>::new();
+    for node in doc.select(".stream-alt-list a.stream-alt-item") {
+        let kind = if has_class(node, "stream-alt-item-pro")
+            || first(node, ".stream-alt-pro-icon").is_some()
+        {
+            ServerKind::Premium
+        } else if first(node, ".stream-alt-free-badge").is_some() {
+            ServerKind::Free
+        } else {
+            ServerKind::Unknown
+        };
+        let target = attr(node, "href").and_then(|url| streameast_server_url(url, event));
+        if let Some((_, id)) = &target {
+            let index = *positions.entry(id.clone()).or_insert(rows.len());
+            if let Some(existing) = rows.get_mut(index) {
+                if kind > existing.kind || (kind == existing.kind && has_class(node, "active")) {
+                    *existing = ServerRow { node, target, kind };
+                }
+                continue;
+            }
+        }
+        rows.push(ServerRow { node, target, kind });
+    }
+    rows
 }
 
 pub fn streameast_free_server_urls(html: &str, event: &StreameastEvent) -> Vec<String> {
-    let doc = HtmlDoc::parse(html);
-    free_rows(&doc)
+    server_rows(&HtmlDoc::parse(html), event)
         .into_iter()
-        .filter_map(|row| {
-            attr(row, "href")
-                .and_then(|url| streameast_server_url(url, event))
-                .map(|pair| pair.0)
-        })
+        .filter(|row| row.kind == ServerKind::Free)
+        .filter_map(|row| row.target.map(|pair| pair.0))
         .collect()
 }
 
 pub fn streameast_active_free_server_url(html: &str, event: &StreameastEvent) -> Option<String> {
-    let doc = HtmlDoc::parse(html);
-    free_rows(&doc)
+    server_rows(&HtmlDoc::parse(html), event)
         .into_iter()
-        .find(|row| has_class(*row, "active"))
-        .and_then(|row| attr(row, "href"))
-        .and_then(|url| streameast_server_url(url, event))
-        .map(|pair| pair.0)
+        .find(|row| row.kind == ServerKind::Free && has_class(row.node, "active"))
+        .and_then(|row| row.target.map(|pair| pair.0))
 }
 
 pub fn streameast_free_player(html: &str) -> ServerPlayer {
-    let doc = HtmlDoc::parse(html);
+    free_player(&HtmlDoc::parse(html))
+}
+
+fn free_player(doc: &HtmlDoc) -> ServerPlayer {
     let mut matches = Vec::new();
     for frame in doc.select("iframe[src]") {
         let Some(url) =
@@ -955,7 +997,10 @@ pub fn streameast_published_free_player(
     event: &StreameastEvent,
     selected_url: &str,
 ) -> ServerPlayer {
-    let doc = HtmlDoc::parse(html);
+    published_player(&HtmlDoc::parse(html), event, selected_url)
+}
+
+fn published_player(doc: &HtmlDoc, event: &StreameastEvent, selected_url: &str) -> ServerPlayer {
     let source_id = event.id.split(':').nth(1).unwrap_or_default();
     let board = doc.select(".se-board[data-match-id]");
     let active = doc.select(".stream-alt-list a.stream-alt-item.active");
@@ -979,6 +1024,22 @@ pub fn streameast_published_free_player(
         return ServerPlayer::Unsupported;
     }
     let frames = select(root[0], ":scope > iframe[src]");
+    if select(root[0], "iframe").is_empty() {
+        let boots = select(root[0], "script")
+            .into_iter()
+            .filter(|script| {
+                let code = script.text().collect::<String>();
+                code.contains("window.seEsMain(_seEsBoot") && code.contains("new Clappr.Player(")
+            })
+            .count();
+        return if boots == 1 {
+            ServerPlayer::Page {
+                url: selected_url.to_owned(),
+            }
+        } else {
+            ServerPlayer::Unsupported
+        };
+    }
     if frames.len() != 1 {
         return ServerPlayer::Unsupported;
     }
@@ -989,7 +1050,6 @@ pub fn streameast_published_free_player(
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
-        || url.query().is_some()
         || url.fragment().is_some()
         || url.as_str().len() > 400
     {
@@ -997,6 +1057,20 @@ pub fn streameast_published_free_player(
     }
     let origin = url.origin().ascii_serialization();
     let path = url.path();
+    // This Shaka player page names its stream with a token as its only query.
+    if origin == "https://www.playhaxballl.com" && path == "/NflStreamEmbed.php" {
+        let token = cached_regex!(r"^t=[0-9a-f]{32}$").unwrap();
+        return if url.query().is_some_and(|query| token.is_match(query)) {
+            ServerPlayer::Page {
+                url: url.to_string(),
+            }
+        } else {
+            ServerPlayer::Unsupported
+        };
+    }
+    if url.query().is_some() {
+        return ServerPlayer::Unsupported;
+    }
     if origin == "https://streame.center" {
         let channel = cached_regex!(r"^/stream-east/ch(\d{1,4})\.php$").unwrap();
         if let Some(id) = channel.captures(path).and_then(|group| group.get(1)) {
@@ -1046,13 +1120,33 @@ pub fn streameast_server_player(
     event: &StreameastEvent,
     selected_url: &str,
 ) -> ServerPlayer {
-    if !HtmlDoc::parse(html)
-        .select(".streameast-video-page")
-        .is_empty()
-    {
-        streameast_published_free_player(html, event, selected_url)
+    player_from_document(&HtmlDoc::parse(html), event, selected_url)
+}
+
+fn player_from_document(
+    doc: &HtmlDoc,
+    event: &StreameastEvent,
+    selected_url: &str,
+) -> ServerPlayer {
+    if doc.select(".streameast-video-page").is_empty() {
+        free_player(doc)
     } else {
-        streameast_free_player(html)
+        published_player(doc, event, selected_url)
+    }
+}
+
+impl From<ServerPlayer> for ServerAvailability {
+    fn from(player: ServerPlayer) -> Self {
+        match player {
+            ServerPlayer::Channel { id, .. } => Self::FreeChannel { channel_id: id },
+            ServerPlayer::Wikisport { section, id, .. } => Self::FreeWikisport {
+                section,
+                player_id: id,
+            },
+            ServerPlayer::Page { .. } => Self::FreePage,
+            ServerPlayer::Unsupported => Self::FreeUnsupported,
+            ServerPlayer::Unknown => Self::FreeUnresolved,
+        }
     }
 }
 
@@ -1062,29 +1156,52 @@ pub fn streameast_detail(
     at: i64,
     free_pages: &HashMap<String, ServerPlayer>,
 ) -> StreameastDetail {
+    detail_from_document(&HtmlDoc::parse(html), event, at, |url, _| {
+        free_pages
+            .get(url)
+            .cloned()
+            .unwrap_or(ServerPlayer::Unknown)
+    })
+}
+
+pub(crate) fn streameast_sweep_detail(
+    html: &str,
+    event: &StreameastEvent,
+    at: i64,
+) -> StreameastDetail {
     let doc = HtmlDoc::parse(html);
-    let rows = doc.select(".stream-alt-list a.stream-alt-item");
+    detail_from_document(&doc, event, at, |url, active| {
+        if active {
+            player_from_document(&doc, event, url)
+        } else {
+            ServerPlayer::Unknown
+        }
+    })
+}
+
+fn detail_from_document(
+    doc: &HtmlDoc,
+    event: &StreameastEvent,
+    at: i64,
+    player: impl Fn(&str, bool) -> ServerPlayer,
+) -> StreameastDetail {
+    let rows = server_rows(doc, event);
     if rows.is_empty() {
         let source_id = event.id.split(':').nth(1).unwrap_or_default();
+        let boards = doc.select(".se-board[data-match-id]");
+        let countdown = doc.select(".se-countdown__title");
+        let sharing = !doc
+            .select(".se-streams--share-only .se-streams__list")
+            .is_empty();
+        let timer = !doc.select(".se-countdown__timer").is_empty()
+            && !doc.select(".se-countdown__match").is_empty();
         if !doc.select(".streameast-video-page").is_empty()
-            && doc
-                .select(".se-board[data-match-id]")
-                .into_iter()
-                .next()
-                .and_then(|node| attr(node, "data-match-id"))
-                == Some(source_id)
-            && !doc
-                .select(".se-streams--share-only .se-streams__list")
-                .is_empty()
-            && doc.select(".se-streams__list a.se-stream__link").is_empty()
-            && doc
-                .select(".se-countdown__title")
-                .into_iter()
-                .next()
-                .map(text)
-                .unwrap_or_default()
-                .trim()
-                == "Stream starting soon"
+            && boards.len() == 1
+            && attr(boards[0], "data-match-id") == Some(source_id)
+            && (sharing || timer)
+            && doc.select("a.se-stream__link").is_empty()
+            && countdown.len() == 1
+            && text(countdown[0]).trim() == "Stream starting soon"
         {
             return StreameastDetail::Collected {
                 at,
@@ -1131,36 +1248,33 @@ pub fn streameast_detail(
         };
     }
     let mut servers = Vec::new();
-    for row in free_rows(&doc) {
-        let Some((url, id)) =
-            attr(row, "href").and_then(|value| streameast_server_url(value, event))
-        else {
+    let mut premium = 0;
+    let mut unknown = 0;
+    for row in rows {
+        match row.kind {
+            ServerKind::Premium => {
+                premium += 1;
+                continue;
+            }
+            ServerKind::Unknown => {
+                unknown += 1;
+                continue;
+            }
+            ServerKind::Free => {}
+        }
+        let Some((url, id)) = row.target else {
             return StreameastDetail::Failed {
                 at,
                 reason: BrowserFailure::ParserChanged,
             };
         };
-        let label = first_text(row, ".stream-alt-name");
-        let label = if label.is_empty() {
+        let label = first_text(row.node, ".stream-alt-name");
+        let label = if label.trim().is_empty() {
             format!("Server {id}")
         } else {
-            label.trim().to_owned()
+            clipped(label.trim(), 120)
         };
-        let label = clipped(&label, 120);
-        let availability = match free_pages.get(&url) {
-            Some(ServerPlayer::Channel { id, .. }) => ServerAvailability::FreeChannel {
-                channel_id: id.clone(),
-            },
-            Some(ServerPlayer::Wikisport { section, id, .. }) => {
-                ServerAvailability::FreeWikisport {
-                    section: section.clone(),
-                    player_id: id.clone(),
-                }
-            }
-            Some(ServerPlayer::Page { .. }) => ServerAvailability::FreePage,
-            Some(ServerPlayer::Unsupported) => ServerAvailability::FreeUnsupported,
-            _ => ServerAvailability::FreeUnresolved,
-        };
+        let availability = player(&url, has_class(row.node, "active")).into();
         servers.push(StreameastServer {
             id,
             label,
@@ -1168,14 +1282,6 @@ pub fn streameast_detail(
             availability,
         });
     }
-    let premium = rows
-        .iter()
-        .filter(|row| {
-            has_class(**row, "stream-alt-item-pro")
-                || !select(**row, ".stream-alt-pro-icon").is_empty()
-        })
-        .count();
-    let unknown = rows.len().saturating_sub(premium + servers.len());
     StreameastDetail::Collected {
         at,
         retained_from_run_id: None,
@@ -1188,6 +1294,25 @@ pub fn streameast_detail(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn streameast_team_category_skips_channel_event_cards() {
+        let registry =
+            SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                .unwrap();
+        let html = r#"<div class="m-card m-card--brand m-card--hitlayer" data-match-id="49793" data-espn-event-id="401873053" data-espn-path="football/nfl" data-time="1794753000" data-team-names="New England Patriots|Detroit Lions"><a class="m-card__link" href="/nfl/new-england-patriots-vs-detroit-lions/" aria-label="New England Patriots vs Detroit Lions"></a></div><a class="m-card m-card--brand m-card--event" href="/nfl/nfl-redzone-32/" data-match-id="49805" data-espn-event-id="nfl-redzone-20261115" data-espn-path="football/nfl" data-time="1794765540"><div class="m-card__body m-card__body--event"><span class="m-card__title">NFL Redzone</span></div></a>"#;
+        let result = streameast_category(html, League::Nfl, &registry);
+        assert_eq!(result.failure, None);
+        assert!(result.rejected_games.is_empty());
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<Vec<_>>(),
+            ["nfl:49793"]
+        );
+    }
 
     #[test]
     fn frozen_browser_categories_match_all_seven_cases() {
@@ -1339,6 +1464,56 @@ mod tests {
             ServerPlayer::Page {
                 url: "https://dlive.sx/stream/stream-42.php".into()
             }
+        );
+        let shaka_url =
+            "https://www.playhaxballl.com/NflStreamEmbed.php?t=07f0fc4233655487351c3c123d4b230d";
+        let shaka_page =
+            published.replace("https://streame.center/stream-east/ch33.php", shaka_url);
+        assert_eq!(
+            streameast_published_free_player(&shaka_page, &event, &format!("{east_url}1")),
+            ServerPlayer::Page {
+                url: shaka_url.into()
+            }
+        );
+        for query in [
+            "",
+            "?t=07F0FC4233655487351C3C123D4B230D",
+            "?t=07f0fc42",
+            "?t=07f0fc4233655487351c3c123d4b230d&x=1",
+        ] {
+            let other = published.replace(
+                "https://streame.center/stream-east/ch33.php",
+                &format!("https://www.playhaxballl.com/NflStreamEmbed.php{query}"),
+            );
+            assert_eq!(
+                streameast_published_free_player(&other, &event, &format!("{east_url}1")),
+                ServerPlayer::Unsupported,
+                "{query}"
+            );
+        }
+        let inline_player = published.replace(
+            "<iframe src=\"https://streame.center/stream-east/ch33.php\"></iframe>",
+            "<div id=\"asd6af91dd640b91\"></div><script>var _seEsBoot={};function seDefaultStart(src){new Clappr.Player({source:src,parentId:\"#asd6af91dd640b91\"});}if(window.seEsMain){window.seEsMain(_seEsBoot,function(src){seDefaultStart(src);});}</script>",
+        );
+        assert_eq!(
+            streameast_published_free_player(&inline_player, &event, &format!("{east_url}1")),
+            ServerPlayer::Page {
+                url: format!("{east_url}1")
+            }
+        );
+        let unrelated_script =
+            inline_player.replace("window.seEsMain(_seEsBoot", "window.other(_seEsBoot");
+        assert_eq!(
+            streameast_published_free_player(&unrelated_script, &event, &format!("{east_url}1")),
+            ServerPlayer::Unsupported
+        );
+        let inline_and_frame = inline_player.replace(
+            "<div id=\"asd6af91dd640b91\"></div>",
+            "<div id=\"asd6af91dd640b91\"></div><iframe src=\"https://private.example/player\"></iframe>",
+        );
+        assert_eq!(
+            streameast_published_free_player(&inline_and_frame, &event, &format!("{east_url}1")),
+            ServerPlayer::Unsupported
         );
         assert_eq!(
             streameast_free_player("<iframe src=\"https://wikisport.info/strm/27.php\"></iframe>"),

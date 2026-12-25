@@ -1,20 +1,49 @@
 use super::model::*;
+use super::observations::Observations;
 use super::protocol::Token;
 use crate::types::SourceKind;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) const URGENT_DETAILS: usize = 6;
+pub(super) const BACKGROUND_DETAILS: usize = 2;
+pub(super) const DETAIL_CAPACITY: usize = URGENT_DETAILS + BACKGROUND_DETAILS;
 pub const ACTIVE_DISCOVERY_MS: i64 = 30 * 60_000;
 pub const SOURCE_REFRESH_MS: i64 = 5 * 60_000;
+// Share a single publication pass across arrivals within one frame while verification is full.
+pub(super) const LISTING_BURST_MS: i64 = 16;
+
+#[derive(Clone, Copy)]
+pub(super) enum ListingPublication {
+    OnDemand,
+    By(i64),
+}
+
+pub(super) struct DetailInputs {
+    pub data_version: i64,
+    pub revision: u64,
+}
 
 #[derive(Default)]
 pub struct SourceBook {
+    #[cfg(test)]
+    pub(super) listing_checks: std::cell::Cell<usize>,
     pub projection_dirty: bool,
+    pub(super) publication: Option<ListingPublication>,
     pub suppressed_candidates: BTreeSet<(String, String)>,
     pub detail_waiting: Option<Vec<(Observation, String)>>,
     pub detail_plan_at: i64,
     pub detail_plan_fresh: BTreeSet<String>,
+    pub detail_plan_urgent: BTreeSet<String>,
+    pub detail_plan_active: usize,
+    pub detail_plan_retry_at: Option<i64>,
+    pub detail_plan_urgency_at: Option<i64>,
+    pub detail_plan_listing_hosts: BTreeSet<String>,
+    pub(super) detail_inputs: Option<DetailInputs>,
+    pub(super) detail_matches: super::observations::DetailMatches,
     pub published_detail_ids: BTreeSet<(String, String)>,
+    pub(super) listing_day: Option<i64>,
+    pub(super) listing_games: Vec<usize>,
     pub pending_listing_hosts: BTreeSet<String>,
     pub listings: BTreeMap<Token, Source>,
     pub details: BTreeMap<Token, (Observation, String)>,
@@ -26,36 +55,43 @@ pub struct SourceBook {
     pub forced_details: BTreeSet<String>,
 }
 
+pub(super) struct ListingPlan<'a> {
+    pub games: &'a [Game],
+    pub at: i64,
+    pub explicit: bool,
+    pub schedule: super::domain::DiscoverySchedule,
+}
+
 impl SourceBook {
-    pub fn reserve_listings(
+    pub fn invalidate_detail_inputs(&mut self) {
+        self.detail_inputs = None;
+        self.detail_waiting = None;
+    }
+
+    pub(super) fn reserve_listings(
         &mut self,
         sources: &[Source],
         attempts: &BTreeMap<String, SourceAttempt>,
-        observations: &[Observation],
-        games: &[Game],
-        at: i64,
-        explicit: bool,
-    ) {
-        self.pending_listing_hosts = sources
-            .iter()
-            .filter(|source| {
-                self.host_retry_at(&source.url) <= at
-                    && self.listing_due(
-                        source,
-                        attempts.get(&source.id),
-                        observations,
-                        games,
-                        at,
-                        explicit,
-                    )
-            })
-            .map(|source| host(&source.url))
-            .collect();
-    }
-    pub fn listing_available(&self, source: &Source, at: i64) -> bool {
-        if self.listings.len() >= 4 || self.host_retry_at(&source.url) > at {
-            return false;
+        observations: &Observations,
+        plan: &ListingPlan<'_>,
+    ) -> Vec<usize> {
+        self.pending_listing_hosts.clear();
+        let mut due = Vec::new();
+        for (index, source) in sources.iter().enumerate() {
+            let hostname = host(&source.url);
+            if self.host_cooldowns.get(&hostname).copied().unwrap_or(0) <= plan.at
+                && self.listing_due(source, attempts.get(&source.id), observations, plan)
+            {
+                self.pending_listing_hosts.insert(hostname);
+                due.push(index);
+            }
         }
+        due
+    }
+    pub fn has_listing_capacity(&self) -> bool {
+        self.listings.len() < 4
+    }
+    pub fn listing_family_available(&self, source: &Source) -> bool {
         let family = source_group(source);
         !self
             .listings
@@ -63,7 +99,7 @@ impl SourceBook {
             .any(|active| source_group(active) == family)
     }
     pub fn detail_available(&self, observation: &Observation, at: i64) -> bool {
-        if self.details.len() >= 8
+        if self.details.len() >= DETAIL_CAPACITY
             || self.detail_admissions >= 80
             || self.host_retry_at(&observation.url) > at
         {
@@ -89,17 +125,20 @@ impl SourceBook {
                 .any(|(active, _)| active.id == observation.id)
     }
     pub fn host_retry_at(&self, url: &str) -> i64 {
-        *self.host_cooldowns.get(&host(url)).unwrap_or(&0)
+        if self.host_cooldowns.is_empty() {
+            return 0;
+        }
+        self.host_cooldowns.get(&host(url)).copied().unwrap_or(0)
     }
-    pub fn listing_due(
+    fn listing_due(
         &self,
         source: &Source,
         attempt: Option<&SourceAttempt>,
-        observations: &[Observation],
-        games: &[Game],
-        at: i64,
-        explicit: bool,
+        observations: &Observations,
+        plan: &ListingPlan<'_>,
     ) -> bool {
+        #[cfg(test)]
+        self.listing_checks.set(self.listing_checks.get() + 1);
         if matches!(
             source.kind,
             Some(SourceKind::Pending | SourceKind::BrowserCatalog)
@@ -115,25 +154,27 @@ impl SourceBook {
             return true;
         }
         if attempt.outcome == SourceOutcome::Unsupported {
-            return explicit;
+            return plan.explicit;
         }
         if matches!(
             attempt.outcome,
             SourceOutcome::Parsed | SourceOutcome::Empty
         ) {
-            let rows: Vec<_> = observations
-                .iter()
-                .filter(|row| row.source_id == source.id && row.observed_at >= attempt.at)
-                .cloned()
-                .collect();
+            let rows = observations.since(&source.id, attempt.at);
+            let fallback;
             let leagues = if source.leagues.is_empty() {
-                games.iter().map(|game| game.league).collect()
+                fallback = plan
+                    .games
+                    .iter()
+                    .map(|game| game.league)
+                    .collect::<Vec<_>>();
+                &fallback
             } else {
-                source.leagues.clone()
+                &source.leagues
             };
-            return super::domain::discovery_deadline(attempt.at, &rows, games, &leagues, at) <= at;
+            return plan.schedule.deadline(attempt.at, rows, leagues) <= plan.at;
         }
-        attempt.next_eligible_at.unwrap_or(0) <= at
+        attempt.next_eligible_at.unwrap_or(0) <= plan.at
     }
 }
 
@@ -167,6 +208,9 @@ pub fn detail_generation(observation: &Observation) -> String {
         json!(observation.observed_at),
         json!(observation.parser_version),
     ]);
+    if observation.sport.is_some() || observation.event_ref.is_some() {
+        fields.extend([json!(observation.sport), json!(observation.event_ref)]);
+    }
     Value::Array(fields).to_string()
 }
 

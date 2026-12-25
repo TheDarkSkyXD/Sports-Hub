@@ -4,11 +4,13 @@ import { SCHEDULES, createFixtureSchedule } from '../lib/football/adapters/sched
 import {enqueueSchedule} from './schedule-fixture.ts';
 import { SOURCES, allowedDiscoveryUrl, compatiblePlayers, parseListings } from '../lib/football/adapters/sources.ts';
 import { createSourceEventMatcher, matchObservation } from '../lib/football/domain/matching.ts';
-import { isBasketballLeague, parseScoreboard, validGameId } from '../lib/sunday.ts';
+import { isBasketballLeague, validGameId } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import { validEventPagePair } from '../lib/playback/providers/event-page-policy.ts';
+import type { Game, Observation } from '../lib/football/shared.ts';
 
 const tipoff = Date.parse('2026-10-08T01:30:00Z');
-const scoreboard = (id: string, away: string, home: string, at = tipoff, awayId = '1', homeId = '2') => ({events:[{
+const scoreboard = (id: string, away: string, home: string, at = tipoff, awayId?: string, homeId?: string) => ({events:[{
   id,date:new Date(at).toISOString(),name:`${away} at ${home}`,
   status:{type:{name:'STATUS_SCHEDULED',state:'pre',shortDetail:'9:30 PM ET'}},
   competitions:[{competitors:[
@@ -16,12 +18,34 @@ const scoreboard = (id: string, away: string, home: string, at = tipoff, awayId 
     {homeAway:'home',team:{id:homeId,displayName:home,shortDisplayName:home,abbreviation:'HME'}},
   ]}],
 }]});
-const wnba = parseScoreboard(scoreboard('401918298','Las Vegas Aces','Golden State Valkyries'),'wnba')[0];
+const wnba: Game = {...parseScoreboard(scoreboard('401918298','Las Vegas Aces','Golden State Valkyries',tipoff,'17','129689'),'wnba')[0],
+  eventRef:{provider:'espn',league:'wnba',id:'401918298'}};
+
+test('a full Los Angeles team name matches the right NBA franchise in either order',()=>{
+  const at=Date.parse('2026-12-19T01:00Z');
+  const [clippers]=parseScoreboard(scoreboard('401910134','LA Clippers','Miami Heat',at,'12','14'),'nba');
+  const [lakers]=parseScoreboard(scoreboard('401910135','Los Angeles Lakers','Miami Heat',at,'13','14'),'nba');
+  const now=at-3600000;
+  const observation:Observation={
+    id:'strikeout-nba:2805728325',sourceId:'strikeout-nba',
+    url:'https://strikeout.im/nba/stream-miami-heat-vs-los-angeles-clippers-live',
+    title:'Miami Heat vs. Los Angeles Clippers',league:'nba',teams:['Miami Heat','Los Angeles Clippers'],
+    kickoff:at,rawTime:'2026-12-19T01:00+00:00',observedAt:now,parserVersion:3,
+  };
+  const match=(teams:[string,string])=>matchObservation({...observation,teams,title:teams.join(' vs ')},[clippers,lakers],now);
+  assert.deepEqual(match(['Miami Heat','Los Angeles Clippers']),{kind:'matched',gameId:clippers.id});
+  assert.deepEqual(match(['Los Angeles Clippers','Miami Heat']),{kind:'matched',gameId:clippers.id});
+  assert.deepEqual(match(['LA Lakers','Miami Heat']),{kind:'matched',gameId:lakers.id});
+  assert.equal(match(['Los Angeles','Miami Heat']).kind,'unmatched');
+  assert.equal(match(['LA','Miami Heat']).kind,'unmatched');
+  assert.equal(matchObservation(observation,[lakers],now).kind,'unmatched');
+  assert.equal(matchObservation({...observation,kickoff:at+86400000},[clippers],now).kind,'unmatched');
+});
 
 test('WNBA uses its ESPN partition, ID, and team identities',async()=>{
   assert.equal(wnba.league,'wnba');
   assert.equal(wnba.id,'wnba-401918298');
-  assert.equal(wnba.away.id,'espn:wnba:1');
+  assert.equal(wnba.away.id,'espn:wnba:17');
   assert.equal(wnba.redzone,false);
   assert.equal(wnba.down,undefined);
   assert.equal(validGameId(wnba.id),true);
@@ -33,7 +57,7 @@ test('WNBA uses its ESPN partition, ID, and team identities',async()=>{
   assert.equal(partition.path,'wnba');
   const fixture=createFixtureSchedule();
   enqueueSchedule(fixture,partition,tipoff+60_000,url=>new URL(url).searchParams.get('dates')==='20261008'?
-      scoreboard('401918298','Las Vegas Aces','Golden State Valkyries'):{events:[]});  try {
+      scoreboard('401918298','Las Vegas Aces','Golden State Valkyries',tipoff,'17','129689'):{events:[]});  try {
     const result=await fixture.readSchedule(partition,tipoff+60_000,new AbortController().signal);
     const requested=fixture.fixtureRequests().map(request=>request.url);
     assert.deepEqual(result.games.map(game=>game.id),['wnba-401918298']);
@@ -93,7 +117,7 @@ test('TVApp football scope rejects basketball while an unknown source keeps both
     {kind:'unmatched',reason:'unknown-teams',possibleGameIds:[]});
   assert.deepEqual(createSourceEventMatcher([basketball,football])(observation,evidence,tipoff).match,
     {kind:'matched',gameId:football.id});
-  assert.deepEqual(createSourceEventMatcher([basketball,football])({...observation,sourceId:'fixture'},evidence,tipoff).match,
+  assert.deepEqual(createSourceEventMatcher([basketball,football])({...observation,sourceId:'fixture',sport:undefined},evidence,tipoff).match,
     {kind:'unmatched',reason:'ambiguous-matchup',possibleGameIds:[basketball.id,football.id]});
 });
 

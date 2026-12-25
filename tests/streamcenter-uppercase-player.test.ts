@@ -5,6 +5,38 @@ import test from 'node:test';
 import {probeCandidate} from '../lib/playback/probe.ts';
 import {streamcenterProvider,validStreamcenterResourceUrl} from '../lib/playback/providers/streamcenter.ts';
 import {parseStreamcenterPlayer} from '../lib/playback/providers/streamcenter-player.ts';
+import {parseStreameastPlayer} from '../lib/playback/providers/streameast.ts';
+
+test('Only a single published player frame identifies a stream', () => {
+  const embed = '<iframe src="//streame.center/embed/hls.php?stream=AbC123def456GH"></iframe>';
+  const east = embed.replace('/embed/', '/stream-east/');
+  assert.equal(parseStreamcenterPlayer(embed + embed.replace('AbC123def456GH', 'different')), null);
+  assert.equal(parseStreameastPlayer(`<!-- ${east} -->`), null);
+  assert.equal(parseStreameastPlayer(`<!-- ${east} -->${east}`)?.stream, 'AbC123def456GH');
+});
+
+test('StreamCenter rejects a catalog whose title contradicts its teams before requesting players', async () => {
+  const locator = { provider: 'streamcenter' as const, eventId: '401871051', linkId: 'aef974e2-5ef2-412c-b65e-e6905af1edfa' };
+  let reads = 0;
+  const provider = streamcenterProvider(async input => {
+    ++reads;
+    const reply = streamcenterApiReply(String(input), locator.eventId, locator.linkId, 'https://streame.center/embed/ch30.php');
+    assert.ok(reply);
+    if (reads > 1) return reply;
+    const [entry] = await reply.json();
+    return Response.json([{ ...entry, title: 'Illinois vs Purdue' }]);
+  });
+  await assert.rejects(provider.link(locator, new AbortController().signal), /StreamCenter (event|catalog) changed/);
+  assert.equal(reads, 1);
+});
+
+test('StreamCenter rejects an expired signed playlist with a millisecond timestamp', () => {
+  const session = { stream: 'AbC123def456GH', host: 'edgestream7.pro' };
+  const playlist = (expires: number) =>
+    `https://${session.host}/hls/${session.stream}.m3u8?st=${'a'.repeat(32)}&e=${expires}`;
+  assert.equal(validStreamcenterResourceUrl(playlist(Date.now() - 1), session, 'playlist'), false);
+  assert.equal(validStreamcenterResourceUrl(playlist(Date.now() + 60_000), session, 'playlist'), true);
+});
 
 test('captured-shape Streamcenter ch30 uppercase token reaches case-matched playable media',async()=>{
   const html=readFileSync(new URL('./fixtures/streamcenter-ch30-uppercase.html',import.meta.url),'utf8');

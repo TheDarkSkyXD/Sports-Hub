@@ -15,7 +15,7 @@ function candidateDirectories() {
   const candidates = [];
   if (process.env.SUNDAY_ROOM_COLLECTOR_DIR) candidates.push(process.env.SUNDAY_ROOM_COLLECTOR_DIR);
   candidates.push(__dirname);
-  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'native', 'collector'));
+  if (process.resourcesPath) candidates.push(path.join(/* turbopackIgnore: true */ process.resourcesPath, 'native', 'collector'));
   candidates.push(path.resolve(__dirname, '..', '..', '.desktop-runtime', 'rust-collector-addon'));
   return [...new Set(candidates.map(value => path.resolve(value)))];
 }
@@ -54,51 +54,123 @@ function loadAddon() {
   try { addon = require(/* turbopackIgnore: true */ binary); }
   catch (error) { throw new Error(`Rust collector addon failed to load: ${binary}`, { cause: error }); }
   if (typeof addon.Collector !== 'function') throw new Error(`Rust collector export missing: ${binary}`);
-  return { Collector: addon.Collector, NativeStore: addon.NativeStore, NativePipeline: addon.NativePipeline, NativeSchedule: addon.NativeSchedule,
-    pipelineDomain: addon.pipelineDomain, pipelineView: addon.pipelineView, createNativeMatcher: addon.createNativeMatcher,
-    registryJson: readFileSync(/* turbopackIgnore: true */ registry, 'utf8') };
+  return { addon, directory, registryJson: readFileSync(/* turbopackIgnore: true */ registry, 'utf8') };
 }
 
 let loaded;
 function createNativeCollector(fixtureMode = false) {
   loaded ||= loadAddon();
-  return new loaded.Collector(loaded.registryJson, fixtureMode);
+  return new loaded.addon.Collector(loaded.registryJson, fixtureMode);
 }
 
 function createNativeStore(databasePath, ownerToken, reclaimToken) {
   loaded ||= loadAddon();
-  if (typeof loaded.NativeStore !== 'function') throw new Error('Rust pipeline store is missing; rebuild the native addon.');
-  return new loaded.NativeStore(databasePath, ownerToken, reclaimToken);
+  if (typeof loaded.addon.NativeStore !== 'function') throw new Error('Rust pipeline store is missing; rebuild the native addon.');
+  return new loaded.addon.NativeStore(databasePath, ownerToken, reclaimToken);
 }
 
 function createNativePipeline(databasePath, configJson) {
   loaded ||= loadAddon();
-  if (typeof loaded.NativePipeline !== 'function') throw new Error('Rust pipeline owner is missing; rebuild the native addon.');
-  return new loaded.NativePipeline(databasePath, configJson);
+  if (typeof loaded.addon.NativePipeline !== 'function') throw new Error('Rust pipeline owner is missing; rebuild the native addon.');
+  return new loaded.addon.NativePipeline(databasePath, configJson);
 }
 
 function pipelineDomain(operation, inputJson) {
   loaded ||= loadAddon();
-  if (typeof loaded.pipelineDomain !== 'function') throw new Error('Rust pipeline domain is missing; rebuild the native addon.');
-  return loaded.pipelineDomain(operation, inputJson);
+  if (typeof loaded.addon.pipelineDomain !== 'function') throw new Error('Rust pipeline domain is missing; rebuild the native addon.');
+  return loaded.addon.pipelineDomain(operation, inputJson);
 }
 
 function pipelineView(operation, inputJson) {
   loaded ||= loadAddon();
-  if (typeof loaded.pipelineView !== 'function') throw new Error('Rust pipeline views are missing; rebuild the native addon.');
-  return loaded.pipelineView(operation, inputJson);
+  if (typeof loaded.addon.pipelineView !== 'function') throw new Error('Rust pipeline views are missing; rebuild the native addon.');
+  return loaded.addon.pipelineView(operation, inputJson);
 }
 
 function createNativeMatcher(kind, gamesJson, mode = 'current') {
   loaded ||= loadAddon();
-  if (typeof loaded.createNativeMatcher !== 'function') throw new Error('Rust pipeline matcher is missing; rebuild the native addon.');
-  return loaded.createNativeMatcher(kind, gamesJson, mode);
+  if (typeof loaded.addon.createNativeMatcher !== 'function') throw new Error('Rust pipeline matcher is missing; rebuild the native addon.');
+  return loaded.addon.createNativeMatcher(kind, gamesJson, mode);
 }
 
 function createNativeSchedule(fixtureMode = false) {
   loaded ||= loadAddon();
-  if (typeof loaded.NativeSchedule !== 'function') throw new Error('Rust pipeline schedule is missing; rebuild the native addon.');
-  return new loaded.NativeSchedule(loaded.registryJson, fixtureMode);
+  if (typeof loaded.addon.NativeSchedule !== 'function') throw new Error('Rust pipeline schedule is missing; rebuild the native addon.');
+  return new loaded.addon.NativeSchedule(loaded.registryJson, fixtureMode);
 }
 
-module.exports = { createNativeCollector, createNativeStore, createNativePipeline, createNativeMatcher, createNativeSchedule, pipelineDomain, pipelineView };
+function createPlaybackCatalog(url, body) {
+  loaded ||= loadAddon();
+  return new loaded.addon.NativePlaybackCatalog(url, body);
+}
+
+function playbackUrl(locatorJson, stage, body) {
+  loaded ||= loadAddon();
+  return loaded.addon.playbackUrl(locatorJson, stage, body);
+}
+
+function publishedFrame(provider, html) {
+  loaded ||= loadAddon();
+  return loaded.addon.publishedFrame(provider, html) ?? null;
+}
+
+function publishedManifest(html) {
+  loaded ||= loadAddon();
+  return loaded.addon.publishedManifest(html) ?? null;
+}
+
+function nativePlayback() {
+  loaded ||= loadAddon();
+  return loaded.addon;
+}
+
+function createDashScope(body, base) {
+  loaded ||= loadAddon();
+  return new loaded.addon.NativeDashScope(body, base);
+}
+
+function decodePixelTs(bytes) {
+  loaded ||= loadAddon();
+  return loaded.addon.decodePixelTs(bytes);
+}
+
+async function screenVideo(bytes, complete, signal, hasPlayer = false, otherVariants = false) {
+  signal.throwIfAborted();
+  loaded ||= loadAddon();
+  const executable = path.resolve(/* turbopackIgnore: true */ loaded.directory, '..', '..', 'node_modules',
+    'ffmpeg-static', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  const task = new loaded.addon.NativeVideoScreen();
+  const cancel = () => task.cancel();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const result = await task.inspect(executable, bytes, complete, hasPlayer, otherVariants);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+function inspectHls(bytes) {
+  loaded ||= loadAddon();
+  return loaded.addon.inspectHls(bytes);
+}
+
+function mediaSignature(bytes, length, audio) {
+  loaded ||= loadAddon();
+  return loaded.addon.mediaSignature(bytes, length, audio);
+}
+
+function hlsLayout(body) {
+  loaded ||= loadAddon();
+  return loaded.addon.hlsLayout(body) ?? null;
+}
+
+function validByteRange(value) {
+  loaded ||= loadAddon();
+  return loaded.addon.validByteRange(value);
+}
+
+module.exports = { createNativeCollector, createNativeStore, createNativePipeline, createNativeMatcher, createNativeSchedule,
+  screenVideo, inspectHls, mediaSignature, hlsLayout, validByteRange, createDashScope, decodePixelTs, nativePlayback,
+  createPlaybackCatalog, playbackUrl, publishedFrame, publishedManifest, pipelineDomain, pipelineView };

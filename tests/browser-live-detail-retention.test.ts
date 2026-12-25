@@ -66,13 +66,13 @@ for (const sourceId of ['sportsurge-v2', 'streameast']) test(`${sourceId} reuses
     clock += 60000; listed = [1, 2, 3]; reads.length = 0;
     const second = await sweep(); await drain();
     assert.equal(second.state.kind, 'complete');
-    assert.equal(reads.filter(page => page === 'detail').length, 0, 'sleeping event details are reused until their deadline');
-    assert.equal(reads.filter(page => page === 'server').length, 0);
+    assert.equal(reads.filter(page => page === 'detail').length, 1, 'The new near-start event is collected while covered live details are reused');
+    assert.equal(reads.filter(page => page === 'server').length, surge ? 0 : 2);
     assert.deepEqual(second.events.slice(0, 2).map(event => event.detail.kind === 'collected' ? event.detail.at : null), [at, at]);
     const snapshot = await coordinator.command({ kind: 'sources' });
     assert.equal(snapshot.kind, 'sources');
     if (snapshot.kind === 'sources') {
-      assert.deepEqual(snapshot.snapshot.games.map(row => row.workingChoiceCount), [2, 2, 0]);
+      assert.deepEqual(snapshot.snapshot.games.map(row => row.workingChoiceCount), [2, 2, 2]);
       assert.ok(snapshot.snapshot.games.slice(0, 2).every(row => row.candidates.every(candidate => candidate.observedAt === at)));
     }
     for (const mutation of ['timestamp', 'identity', 'provenance']) {
@@ -89,8 +89,8 @@ for (const sourceId of ['sportsurge-v2', 'streameast']) test(`${sourceId} reuses
       assert.equal(reply.kind, 'error', mutation);
       if (reply.kind === 'error') assert.equal(reply.status, 400);
     }
-    clock=at+30*60000;reads.length=0;await sweep();await drain();
-    assert.equal(reads.filter(page=>page==='detail').length,3,'the thirty-minute source cycle discovers the new event');
+    clock=at+31*60000;reads.length=0;await sweep();await drain();
+    assert.equal(reads.filter(page=>page==='detail').length,3,'All three publications refresh once their thirty-minute deadlines are due');
     for (let run = 0; run < 4; run++) { clock += 30*60000; reads.length = 0; await sweep(); assert.equal(reads.filter(page => page === 'detail').length, 3); }
     clock += 10 * 60000;
     await coordinator.refresh(true); await drain();

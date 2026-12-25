@@ -1,4 +1,7 @@
-import { createAdvancingVideoSampler, type AdvancingVideo } from './advancing-video.ts';
+import { createAdvancingVideoSampler, MIN_OBSERVED_MS, type AdvancingVideo } from './advancing-video.ts';
+import policy from './verification-policy.json' with {type:'json'};
+
+const viewerRenewalMs = policy.workingRecheckMs - policy.viewerRenewalLeadMs;
 
 export type EvidenceVideo = Pick<HTMLVideoElement, 'currentTime' | 'videoWidth' | 'videoHeight' | 'paused' | 'seeking' | 'readyState'> & {
   requestVideoFrameCallback?: (callback: (now: number, metadata: Pick<VideoFrameCallbackMetadata, 'mediaTime' | 'presentedFrames'>) => void) => number;
@@ -14,7 +17,7 @@ export type EvidenceClock = {
   clearTimeout: (id: number) => void;
 };
 
-export function observeVideoEvidence({ video, canSample, sourceStartedAt, onProof, sampleIntervalMs = 1000, clock = {
+export function observeVideoEvidence({ video, canSample, sourceStartedAt, onProof, confirmRecovery = false, sampleIntervalMs = 1000, clock = {
   now: () => performance.now(),
   setTimeout: (callback, delay) => window.setTimeout(callback, delay),
   clearTimeout: id => window.clearTimeout(id),
@@ -23,6 +26,7 @@ export function observeVideoEvidence({ video, canSample, sourceStartedAt, onProo
   canSample: () => boolean;
   sourceStartedAt: number;
   onProof: (proof: AdvancingVideo) => void;
+  confirmRecovery?: boolean;
   sampleIntervalMs?: 0 | 1000;
   clock?: EvidenceClock;
 }) {
@@ -55,14 +59,23 @@ export function observeVideoEvidence({ video, canSample, sourceStartedAt, onProo
     const proof = sampler.sample({ wallMs: now, mediaMs, currentMs: video.currentTime * 1000,
       frames, width: video.videoWidth, height: video.videoHeight, playing: true });
     if (proof && now >= nextEvidenceAt) {
-      nextEvidenceAt = now + 60_000;
+      if (sampleIntervalMs === 0) active = false;
+      const interval = confirmRecovery && nextEvidenceAt === 0
+        ? policy.recoveryStabilityMs + MIN_OBSERVED_MS
+        : viewerRenewalMs;
+      nextEvidenceAt = now + interval;
       onProof(proof);
     }
-    schedule(sampleIntervalMs === 0 ? 0 : proof ? Math.max(1000, nextEvidenceAt - now - 2000) : sampleIntervalMs);
+    schedule(sampleIntervalMs === 0 ? 0 : proof ? Math.max(1000, nextEvidenceAt - now - MIN_OBSERVED_MS) : sampleIntervalMs);
   };
   function observe() {
     timer = undefined;
     if (!active || suspended) return;
+    const wait = nextEvidenceAt - clock.now() - MIN_OBSERVED_MS;
+    if (wait > 0) {
+      schedule(wait);
+      return;
+    }
     if (!canSample() || video.paused || video.seeking || video.readyState < 2) {
       sampler.reset();
       if (sampleIntervalMs !== 0 || video.requestVideoFrameCallback) schedule(1000);

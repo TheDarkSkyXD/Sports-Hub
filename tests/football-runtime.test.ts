@@ -13,7 +13,7 @@ import { reconcileSession } from '../lib/football/domain/lifecycle.ts';
 import { command as workerCommand } from '../lib/football/runtime/client.ts';
 import { SOURCES, parseListings, compatiblePlayers } from '../lib/football/adapters/sources.ts';
 import { matchObservation } from '../lib/football/domain/matching.ts';
-import { parseScoreboard } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import type { Game, Session } from '../lib/football/shared.ts';
 
 const kickoff = Date.parse('2026-09-26T16:00:00Z');
@@ -73,7 +73,7 @@ test('North Dakota historical listing reaches detail but an empty embed creates 
     } finally { db.close(); }
     if (board.kind==='board') assert.equal(board.board.games.find(game => game.id==='ncaaf-401867858')?.sourceUrl,undefined);
     assert.deepEqual(await coordinator.command({kind:'open',gameId:'ncaaf-401867858',manual:false,requestId:'11111111-1111-4111-8111-111111111111'}),
-      {kind:'error',status:404,message:'No playable server has been verified yet.'});
+      {kind:'error',status:404,message:'No playable server has been verified yet.',disposition:{kind:'reject'}});
   } finally {
     await coordinator.stop();
     rmSync(dir,{recursive:true,force:true});
@@ -166,7 +166,7 @@ test('catalog event pages are checked while browser catalogs avoid generic detai
     assert.equal(opened.kind,'playback');
     if (opened.kind==='playback') assert.deepEqual(opened.playback.candidates.map(candidate => candidate.id),['gooz-123']);
     assert.deepEqual(await coordinator.command({kind:'open',gameId:'ncaaf-2',manual:false}),
-      {kind:'error',status:404,message:'No playable server has been verified yet.'});
+      {kind:'error',status:404,message:'No playable server has been verified yet.',disposition:{kind:'reject'}});
   } finally { await coordinator.stop(); rmSync(dir,{recursive:true,force:true}); }
 });
 
@@ -247,6 +247,9 @@ test('a delayed schedule response starts final grace when the coordinator accept
       assert.equal(board.board.games[0].finalObservedAt,kickoff+90000);
       assert.equal(board.board.games[0].graceEndsAt,kickoff+390000);
     }
+    const stored=new DatabaseSync(join(dir,'state.sqlite'),{readOnly:true});
+    try {assert.equal(stored.prepare("SELECT json_extract(payload,'$.at') AS at FROM partitions WHERE id='nfl'").get()?.at,kickoff);}
+    finally {stored.close();}
   } finally { await coordinator.stop(); rmSync(dir,{recursive:true,force:true}); }
 });
 
@@ -340,7 +343,8 @@ test('active playback rejects stale failures, drains at final, then closes on th
     const stale = await coordinator.command({kind:'session',sessionId:session.id,generation:0,failure:true,retry:false});
     assert.equal(stale.kind,'error');
     const exhausted = await coordinator.command({kind:'session',sessionId:session.id,generation:1,failure:true,retry:false});
-    assert.equal(exhausted.kind,'error');
+    assert.ok(exhausted.kind==='session');
+    assert.deepEqual(exhausted.display,{kind:'checking',retryAt:now+30000});
     const retried = await coordinator.command({kind:'session',sessionId:session.id,generation:1,failure:false,retry:true});
     assert.equal(retried.kind,'session');
     if (retried.kind !== 'session') return;
@@ -426,13 +430,14 @@ test('automatic failover reaches the fourth source without heartbeats postponing
       const next = await coordinator.command({kind:'session',sessionId,generation,failure:true,retry:false});
       if (failed<2) { assert.equal(next.kind,'session'); generation++; }
       else {
-        assert.equal(next.kind,'error');
-        if (next.kind === 'error') assert.equal(next.retryAfter,now+30000);
+        assert.ok(next.kind==='session');
+        assert.deepEqual(next.display,{kind:'checking',retryAt:now+30000});
       }
     }
     now += 29999;
     const early = await coordinator.command({kind:'session',sessionId,generation,failure:false,retry:false});
-    assert.equal(early.kind,'error');
+    assert.ok(early.kind==='session');
+    assert.deepEqual(early.display,{kind:'checking',retryAt:kickoff+30000});
     now += 1;
     const fourth = await coordinator.command({kind:'session',sessionId,generation,failure:false,retry:false});
     assert.equal(fourth.kind,'session');
@@ -442,8 +447,8 @@ test('automatic failover reaches the fourth source without heartbeats postponing
     assert.equal((await coordinator.command({kind:'session',sessionId,generation,failure:true,retry:false})).kind,'session');
     generation++;
     const exhausted = await coordinator.command({kind:'session',sessionId,generation,failure:true,retry:false});
-    assert.equal(exhausted.kind,'error');
-    if (exhausted.kind === 'error') assert.equal(exhausted.retryAfter,now+30000);
+    assert.ok(exhausted.kind==='session');
+    assert.deepEqual(exhausted.display,{kind:'checking',retryAt:now+30000});
   } finally { await coordinator.stop(); rmSync(dir,{recursive:true,force:true}); }
 });
 
@@ -540,7 +545,11 @@ test('an exhausted session waits for its fixed deadline before automatically ret
       assert.equal(refreshed.session.candidateId,expected);
       generation=refreshed.session.generation;
       const failed=await coordinator.command({kind:'session',sessionId,generation,failure:true,retry:false});
-      if (expected==='gooz-125') assert.deepEqual(failed.kind==='error' ? {status:failed.status,retryAfter:failed.retryAfter} : failed,{status:503,retryAfter:now+30000});
+      if (expected==='gooz-125') {
+        assert.ok(failed.kind==='session');
+        assert.deepEqual(failed.display,{kind:'checking',retryAt:now+30000});
+        assert.equal(failed.session.generation,generation);
+      }
       else {
         assert.equal(failed.kind,'session');
         if (failed.kind!=='session') return;
@@ -550,17 +559,20 @@ test('an exhausted session waits for its fixed deadline before automatically ret
     for (const elapsed of [0,5000,15000,29999]) {
       now=kickoff+elapsed;
       const waiting=await coordinator.command({kind:'session',sessionId,generation,failure:false,retry:false});
-      assert.equal(waiting.kind,'error');
-      if (waiting.kind==='error') assert.deepEqual({status:waiting.status,retryAfter:waiting.retryAfter},{status:503,retryAfter:kickoff+30000});
+      assert.ok(waiting.kind==='session');
+      assert.deepEqual(waiting.display,{kind:'checking',retryAt:kickoff+30000});
+      assert.equal(waiting.session.generation,generation);
     }
     now=kickoff+30000;
     const cooling=await coordinator.command({kind:'session',sessionId,generation,failure:false,retry:false});
-    assert.equal(cooling.kind,'error');
-    if (cooling.kind==='error') assert.equal(cooling.retryAfter,kickoff+60000);
+    assert.ok(cooling.kind==='session');
+    assert.deepEqual(cooling.display,{kind:'checking',retryAt:kickoff+60000});
     for(const elapsed of [60000,120000,180000,240000,299999]){
       now=kickoff+elapsed;
       const waiting=await coordinator.command({kind:'session',sessionId,generation,failure:false,retry:false});
-      assert.equal(waiting.kind,'error','known failed media must wait five minutes');
+      assert.ok(waiting.kind==='session','known failed media must wait five minutes');
+      assert.equal(waiting.display.kind,'checking');
+      assert.equal(waiting.session.generation,generation);
     }
     now=kickoff+300000;
     const retried=await coordinator.command({kind:'session',sessionId,generation,failure:false,retry:false});
@@ -575,6 +587,18 @@ test('the worker bridge validates a command and shuts down its SQLite writer',as
   process.env.SUNDAY_ROOM_DATA_DIR = dir;
   try {
     assert.equal((await workerCommand({kind:'sources'})).kind,'sources');
+    const {snapshotResponse} = await import('../lib/football/runtime/client.ts');
+    const {BoardSchema, RoomSourcesSnapshotSchema, SourcesSnapshotSchema} = await import('../lib/football/shared.ts');
+    for (const kind of ['board', 'sources', 'room-sources', 'room-sources', 'sources'] as const) {
+      const response = await snapshotResponse(kind);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('content-type'), 'application/json');
+      if (kind !== 'board') assert.match(response.headers.get('etag') ?? '', /^"[^"]+"$/);
+      const body: unknown = await response.json();
+      const schema = kind === 'board' ? BoardSchema : kind === 'sources' ? SourcesSnapshotSchema : RoomSourcesSnapshotSchema;
+      assert.deepEqual(body, schema.parse(body));
+    }
     const client = globalThis.footballWorkerClient;
     assert.ok(client);
     const worker = Reflect.get(client,'worker') as Worker;

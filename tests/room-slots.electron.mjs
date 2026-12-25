@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { _electron as electron } from 'playwright';
 import { prepareDevelopmentElectron } from '../scripts/electron-runtime.mjs';
+import { PlaybackSchema } from '../lib/football/shared.ts';
 
 const appRoot = path.resolve(process.env.ROOM_APP_ROOT || process.cwd());
 const profile = path.join(os.tmpdir(), `sunday-room-slots-${randomUUID()}`);
@@ -214,7 +215,8 @@ try {
       session = { id: randomUUID(), gameId: body.gameId, candidateId: 'manual', generation: 0, state: 'active', graceEndsAt: null };
       sessions.set(session.id, session);
     }
-    return route.fulfill({ json: { session, candidates: [] } });
+    return route.fulfill({ json: PlaybackSchema.parse({ session, candidates: [], canSwitch: false,
+      selected: null, selectableCandidateIds: [], display: { kind: 'playing' } }) });
   });
   await desktop.context().route('http://localhost:9999/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
   const audibleVideos = () => page.locator('.game-tile').evaluateAll(tiles => tiles.filter(tile => tile.querySelector('video')?.muted === false).map(tile => tile.getAttribute('data-game-id')));

@@ -169,3 +169,31 @@ test('CFB discovery publishes all four verified live channels under the correct 
     }
   }finally{await coordinator.stop();rmSync(directory,{recursive:true,force:true});}
 });
+
+test('ranked CFB frames match both listed opponents across Buffstream and Crackstreams', () => {
+  const rows = [
+    ['crackstreams-cfb', 'cincinnati', 'Cincinnati', 'Alabama', 'cincinnati-vs-stream-13-alabama', 'ncaaf-401874406'],
+    ['buffstream-cfb', '13-alabama', '13 Alabama', 'Cincinnati', 'cincinnati-vs-stream-13-alabama', 'ncaaf-401874406'],
+    ['crackstreams-cfb', '9-indiana', 'Indiana', 'BYU', '9-indiana-vs-8-byu', 'ncaaf-401874295'],
+    ['buffstream-cfb', 'wisconsinwhitewater', 'WisconsinWhitewater', 'Wheaton IL', 'wheaton-il-vs-wisconsin-whitewater', 'ncaaf-401942196'],
+    ['buffstream-cfb', 'baldwinwallace', 'BaldwinWallace', 'Cortland', 'baldwin-wallace-vs-cortland', 'ncaaf-401942197'],
+  ] as const;
+  for (const [sourceId, team, first, second, matchup, id] of rows) {
+    const url = `https://ms.buffstream.io/cfb-streams/${team}-live-stream`;
+    const observation: Observation = {
+      id: team, sourceId, url, league: 'ncaaf', teams: [first, second], title: `${first} vs ${second}`,
+      kickoff: null, observedAt: at, rawTime: '', parserVersion: 1,
+    };
+    const server = `https://sportsframe.me/american-football/${matchup}-stream-1`;
+    const html = `<link rel="canonical" href="${url}"><iframe src="${server}"></iframe>`;
+    assert.equal(validEventPagePair(url, server), true);
+    const players = compatiblePlayers(id, observation, html);
+    assert.equal(players.length, 1, team);
+    assert.equal(players[0].locator.provider === 'event-page' && players[0].locator.serverUrl, server);
+    for (const bad of ['cincinnati-vs-13-alabama-state', 'cincinnati-vs-stream-26-alabama',
+      'cincinnati-vs-stream-alabama', '9-indiana-vs-8-iowa', '9-indiana-vs-08-byu',
+      'wheaton-il-vs-wisconsin', 'baldwin-wallace-vs-cortland-state']) {
+      assert.deepEqual(compatiblePlayers(id, observation, html.replace(matchup, bad)), []);
+    }
+  }
+});

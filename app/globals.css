@@ -93,8 +93,38 @@
 .source-inventory-candidates{margin:0 12px 10px;padding:9px 0;border-block:1px solid #353a44;color:#b9c3d0;font-size:11px}
 .source-inventory-candidates>strong{display:block;margin-bottom:7px;font-weight:600}
 .source-inventory-candidates ul{padding:0}
+.source-inventory-candidates .source-inventory-check[data-state="playable"]{flex-basis:100%;font-size:10px}
+.source-inventory-progress{margin:0;color:#abb6c6;font-size:11px;line-height:1.6}
+.source-inventory-candidates .source-inventory-progress{margin:8px 0}
+.source-inventory-feed-details{flex:1 1 160px;min-width:0;text-align:right}
+.source-inventory-feed-details>summary{display:block;padding:0;cursor:pointer}
+.source-inventory-feed-details>summary span{font-size:11px;border-bottom:1px dotted currentColor}
+.source-inventory-feed-details>summary span[data-state="active"],.source-inventory-feed-details>summary span[data-state="queued"]{color:#98c9f5}
+.source-inventory-feed-details>summary span[data-state="unavailable"],.source-inventory-feed-details>summary span[data-state="deferred"]{color:#eac28c}
+.source-inventory-feed-details[open]{flex-basis:100%;text-align:left}
+.source-inventory-feed-details>.source-inventory-check{display:block;margin-top:6px;line-height:1.6}
+.source-inventory-game-actions{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 10px}
+.source-inventory-candidates .button,.source-inventory-game-actions .button{padding:4px 8px;font-size:11px;min-height:28px}
 .source-inventory-evidence{flex-basis:100%;line-height:1.6;color:#b6bfcc}
-.source-inventory-evidence[data-state="collected"],.source-inventory-check[data-state="playable"]{color:#7edd9e}
+.source-inventory-evidence[data-state="playable"],.source-inventory-check[data-state="playable"]{color:#7edd9e}
+.source-inventory-item ul.source-status-list{padding:0 12px 10px;gap:0}
+.source-status-list>li{display:block}
+.source-status-list>li+li{border-top:1px solid #353a44}
+.source-inventory-item .source-status-row>summary{flex-wrap:nowrap;justify-content:flex-start;gap:8px;padding:8px 0}
+.source-inventory-item .source-status-row>summary strong{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.source-inventory-item .source-status-row>summary .source-status-label{margin-left:auto;text-align:right}
+.source-status-row>summary::after{content:'';width:5px;height:5px;flex:0 0 5px;border-right:1.5px solid #858e9c;border-bottom:1.5px solid #858e9c;transform:rotate(-45deg);transition:transform .16s ease}
+.source-status-row[open]>summary::after{transform:rotate(45deg)}
+.source-status-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;border:1.5px solid #6b7480;box-sizing:border-box}
+.source-status-dot[data-tone="playable"]{background:#7edd9e;border-color:#7edd9e}
+.source-status-dot[data-tone="checking"]{background:#98c9f5;border-color:#98c9f5}
+.source-status-dot[data-tone="attention"]{background:#eac28c;border-color:#eac28c}
+.source-inventory-item .source-status-label[data-tone="playable"]{color:#7edd9e}
+.source-inventory-item .source-status-label[data-tone="checking"]{color:#98c9f5}
+.source-inventory-item .source-status-label[data-tone="attention"]{color:#eac28c}
+.source-status-detail{padding-bottom:8px}
+.source-status-detail>.source-inventory-candidates{margin:0 0 8px}
+.source-inventory-item .source-status-detail ul{padding:0}
 .source-inventory-evidence[data-state="pending"],.source-inventory-check[data-state="checking"]{color:#98c9f5}
 .source-inventory-evidence[data-state="warning"],.source-inventory-check[data-state="unavailable"]{color:#eac28c}
 .source-inventory-coverage-alert{display:flex;align-items:flex-start;gap:9px;margin:0 12px 12px;padding:10px;border:1px solid #705632;border-radius:6px;background:#30291f;color:#edce9e;font-size:12px;line-height:1.6}
@@ -314,13 +344,7 @@
   border-top: 1px solid #404955;
   padding-top: 8px;
 }
-.source-inventory-leagues{min-width:0;gap:12px}
-.source-inventory-leagues>[data-slot=tabs-list]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;height:auto;min-height:42px;padding:4px;border:1px solid #3b424b;background:#141820}
-.source-inventory-leagues [data-slot=tabs-trigger]{min-width:0;min-height:33px;font-size:12px;color:#aeb7c4}
-.source-inventory-leagues [data-slot=tabs-trigger][data-state=active]{background:#303944;color:#f4f7fa;box-shadow:0 1px 5px #0005}
-.source-inventory-leagues>[data-slot=tabs-content]{min-width:0}
-.source-inventory-leagues>[data-slot=tabs-content][data-state=active]{display:flex;flex-direction:column;gap:12px}
-.source-inventory-leagues>[data-slot=tabs-content][hidden]{display:none}
+.source-inventory-leagues{display:flex;flex-direction:column;min-width:0;gap:12px}
 .source-inventory-scope-note{margin:0;padding:9px 11px;border:1px solid #705632;border-radius:6px;background:#30291f;color:#edce9e;font-size:11px;line-height:1.5}
 .source-inventory-explainer{color:#9da7b5;font-size:11px;line-height:1.5}
 .source-inventory-explainer summary{cursor:pointer;width:max-content;max-width:100%;color:#bfcbd8}

@@ -29,8 +29,10 @@ async function fileHash(file) {
 async function sourceFiles(root) {
   const files = [
     'native/collector/Cargo.toml', 'native/collector/Cargo.lock', 'native/collector/build.rs',
-    'lib/football/source-registry.json', 'lib/football/domain/college-teams.generated.ts',
-    'lib/football/domain/college-teams.coverage.json', 'scripts/build-rust-collector.mjs',
+    'lib/football/source-registry.json', 'lib/playback/verification-policy.json',
+    'lib/football/domain/college-teams.generated.json',
+    'lib/football/domain/college-teams.coverage.json', 'lib/football/domain/pro-teams.generated.json',
+    'scripts/build-rust-collector.mjs',
   ];
   async function visit(relative) {
     for (const entry of await readdir(path.join(root, relative), { withFileTypes: true })) {

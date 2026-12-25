@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {z} from 'zod';
-import {COLLEGE_TEAM_CATALOG} from '../lib/football/domain/college-teams.generated.ts';
+import COLLEGE_TEAM_CATALOG from '../lib/football/domain/college-teams.generated.json' with {type: 'json'};
 import {matchObservation,normalizedName} from '../lib/football/domain/matching.ts';
 import type {Game,Observation} from '../lib/football/shared.ts';
 
@@ -28,4 +28,22 @@ test('reviewed Sportsurge names resolve to eighteen official DII/III games with 
     assert.deepEqual(matchObservation({...observation,kickoff:Date.parse(event.date)+86400000},[game],Date.parse(event.date)),
       {kind:'unmatched',reason:'conflicting-date',possibleGameIds:[game.id]});
   });
+});
+
+test('the Florida qualifier identifies Miami Hurricanes without taking Miami (OH) listings', () => {
+  const game: Game = {
+    id: 'ncaaf-401874298', league: 'ncaaf', name: 'Texas Tech Red Raiders at Miami Hurricanes',
+    date: '2026-12-20T00:30Z', status: 'pre', lifecycle: 'scheduled', detail: 'Scheduled', redzone: false,
+    home: {id: 'espn:ncaaf:2390', name: 'Miami Hurricanes', short: 'Miami', abbreviation: 'MIA', color: 'f47423', score: null},
+    away: {id: 'espn:ncaaf:2641', name: 'Texas Tech Red Raiders', short: 'Texas Tech', abbreviation: 'TTU', color: 'da291c', score: null},
+  };
+  const at = Date.parse(game.date);
+  const row: Observation = {
+    id: 'offside:miami-fl-texas-tech', sourceId: 'offside', league: 'ncaaf',
+    url: 'https://offside.st/live/college-football/2026-12-20/miami-fl-texas-tech',
+    title: 'Miami (FL) vs Texas Tech', teams: ['Miami (FL)', 'Texas Tech'], kickoff: at,
+    rawTime: game.date, observedAt: at, parserVersion: 1,
+  };
+  assert.deepEqual(matchObservation(row, [game], at), {kind: 'matched', gameId: game.id});
+  assert.equal(matchObservation({...row, title: 'Miami (OH) vs Texas Tech', teams: ['Miami (OH)', 'Texas Tech']}, [game], at).kind, 'unmatched');
 });

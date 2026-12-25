@@ -49,7 +49,7 @@ type PlayerBridge={mount:(value:{capability:string})=>Promise<{kind:'ready'|'cap
 export const PlayerStateSchema=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('presentation'),capability:z.string().uuid(),presentation:PlayerPresentationSchema}).strict(),
   z.object({kind:z.literal('decoded'),capability:z.string().uuid(),proof:AdvancingVideoSchema}).strict(),
-  z.object({kind:z.literal('failed'),capability:z.string().uuid(),reason:z.enum(['upstream','playback'])}).strict(),
+  z.object({kind:z.literal('failed'),capability:z.string().uuid(),reason:z.enum(['upstream','playback','timeout']),released:z.literal(true).optional()}).strict(),
   z.object({kind:z.literal('ended'),capability:z.string().uuid()}).strict(),
   z.object({kind:z.literal('action'),capability:z.string().uuid(),action:PlayerUiActionSchema}).strict(),
 ]);

@@ -1,5 +1,4 @@
-export const COLLEGE_TEAM_CATALOG_SEASON = 2026;
-export const COLLEGE_TEAM_CATALOG: readonly { readonly id: string; readonly aliases: readonly string[] }[] = [
+[
   {
     "id": "espn:ncaaf:2",
     "aliases": [
@@ -5728,7 +5727,8 @@ export const COLLEGE_TEAM_CATALOG: readonly { readonly id: string; readonly alia
       "Bethel (MN) Royals",
       "Bethel (MN)",
       "BUMN",
-      "BET"
+      "BET",
+      "Bethel Royals"
     ]
   },
   {
@@ -7146,4 +7146,4 @@ export const COLLEGE_TEAM_CATALOG: readonly { readonly id: string; readonly alia
       "WES"
     ]
   }
-];
+]

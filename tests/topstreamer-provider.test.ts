@@ -62,6 +62,20 @@ async function text(body: ReadableStream<Uint8Array> | null) {
   return new Response(body).text();
 }
 
+test('Main 1 reads the published JSON when the wrapper minifies its assignments', async () => {
+  const compact = snapshot.replace(/var (masterinf|payload) = /g, 'var $1=');
+  const playback = await publishedTopstreamerVideo(server, parent, signal(), fixtureRequester({snapshot: compact}).requester);
+  assert.ok(playback);
+  try {
+    const variant = playback.root.resolve('3_saints.m3u8', 'playlist');
+    assert.ok(variant);
+    assert.match(await text((await variant.read({signal: signal()})).body), /#EXT-X-MEDIA-SEQUENCE:101/);
+  } finally { playback.close(); }
+  for (const malformed of [compact + '<script>var payload = {};</script>',
+    compact.replace('MEDIA-SEQUENCE:100', 'MEDIA-SEQUENCE:100\\n#EXT-X-MEDIA-SEQUENCE:101')])
+    assert.equal(await publishedTopstreamerVideo(server, parent, signal(), fixtureRequester({snapshot: malformed}).requester), null);
+});
+
 test('published Main 1 creates a playable HLS resource and refreshes the live rendition', async () => {
   const {requester,requests}=fixtureRequester();
   const playback=await publishedTopstreamerVideo(server,parent,signal(),requester);

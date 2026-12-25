@@ -46,7 +46,7 @@ function fixture(days:number[],start=initial){
     setNow(value:number){now=value;},async stop(){await coordinator.stop();rmSync(directory,{recursive:true,force:true});}};
 }
 
-test('four global checks finish today before tomorrow and exhaust every source after playable results',async()=>{
+test('live games start first, then tomorrow gets a first feed before today finishes its backups',async()=>{
   const run=fixture([0,0,1,1]);
   try{
     await run.coordinator.refresh(true);await drain();
@@ -59,8 +59,12 @@ test('four global checks finish today before tomorrow and exhaust every source a
       assert.ok(run.pending.size<=4);
     }
     assert.equal(new Set(run.started.map(target=>target.gameId+'/'+target.candidateId)).size,56);
-    assert.equal(run.started.slice(0,28).filter(target=>target.gameId==='100'||target.gameId==='101').length,28);
-    assert.equal(run.started.slice(28).filter(target=>target.gameId==='102'||target.gameId==='103').length,28);
+    const firstWave=run.started.slice(0,8);
+    assert.deepEqual(new Set(firstWave.map(target=>target.gameId)),new Set(run.games.map(game=>game.id)));
+    for(const future of ['102','103']){
+      assert.equal(run.started.slice(0,30).filter(target=>target.gameId===future).length,1,
+        'Only the first working feed can pass today’s remaining untried players');
+    }
     const reply=await run.coordinator.command({kind:'sources'});assert.ok(reply.kind==='sources');
     assert.deepEqual(reply.snapshot.games.map(game=>game.workingChoiceCount),[14,14,14,14]);
   }finally{await run.stop();}

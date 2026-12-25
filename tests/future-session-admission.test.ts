@@ -32,7 +32,7 @@ async function until(check: () => Promise<boolean> | boolean, message='coordinat
   assert.fail(message);
 }
 
-test('today first checks finish before tomorrow alternatives while selected viewers keep their routes', async () => {
+test('live first checks and reserved background work progress while selected viewers keep their routes', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'future-session-admission-'));
   let clock = at;
   let publishLive = false;
@@ -128,9 +128,13 @@ test('today first checks finish before tomorrow alternatives while selected view
     }
     const next = admissions.filter(row => row.phase === 'hold').slice(0, 36).map(row => row.gameId);
     const firstLivePositions = live.map(game => next.indexOf(game.id) + 1);
-    assert.deepEqual(firstLivePositions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
-    assert.ok(next.slice(13).every(id=>future.some(game=>game.id===id)),
-      'tomorrow alternatives resume after every today attempt finishes');
+    assert.ok(firstLivePositions.every(position=>position>=3&&position<=24),
+      `Every live game receives a first turn within 22 mixed admissions: ${firstLivePositions.join(', ')}`);
+    const lastLive=Math.max(...firstLivePositions);
+    assert.ok(next.slice(2,lastLive-1).some(id=>future.some(game=>game.id===id)),
+      'The reserved background attempt continues while live checks receive their turns');
+    assert.ok(next.slice(lastLive).every(id=>future.some(game=>game.id===id)),
+      'Background alternatives continue after every live attempt finishes');
     const snapshot=await coordinator.command({kind:'sources'});assert.equal(snapshot.kind,'sources');
     if(snapshot.kind==='sources')assert.deepEqual(live.map(game=>snapshot.snapshot.games.find(row=>row.gameId===game.id)?.workingChoiceCount),Array(11).fill(1));
     for(const [index,sessionId] of sessions.entries()){

@@ -5,11 +5,11 @@ import { createFixtureCollector, SourceFetchError, SOURCES } from '../lib/footba
 
 const at = Date.parse('2026-10-08T21:10:00Z');
 
-function streamedCase(sourceCount: number) {
+function catalogCase(sourceCount: number) {
   const collector = createFixtureCollector();
-  const source = SOURCES.find(item => item.id === 'streamed');
+  const source = SOURCES.find(item => item.id === 'livesportpro');
   assert.ok(source);
-  const catalog = readFileSync(new URL('./fixtures/broad-sources/streamed.json', import.meta.url), 'utf8');
+  const catalog = readFileSync(new URL('./fixtures/broad-sources/livesportpro.json', import.meta.url), 'utf8');
   const observation = collector.parseListings(source, catalog, at).observations
     .find(item => item.title === 'Buffalo Sabres vs Dallas Stars');
   assert.ok(observation);
@@ -20,7 +20,7 @@ function streamedCase(sourceCount: number) {
 }
 
 test('resolver preserves the original rate-limit error and retry interval', async () => {
-  const { collector, observation, event } = streamedCase(1);
+  const { collector, observation, event } = catalogCase(1);
   const rateLimit = new SourceFetchError('http-429', 3_600_000);
   await assert.rejects(
     collector.resolvePlayers('401892458', observation, JSON.stringify(event), new AbortController().signal,
@@ -29,23 +29,23 @@ test('resolver preserves the original rate-limit error and retry interval', asyn
   );
 });
 
-test('malformed streamed JSON aborts three pending sibling reads and settles promptly', async () => {
-  const { collector, observation, event } = streamedCase(4);
-  let started = 0,canceled = 0;
-  const startedAt = Date.now();
-  await assert.rejects(collector.resolvePlayers('401892458', observation, JSON.stringify(event), AbortSignal.timeout(2_000),
+test('malformed catalog JSON retains three pending successful sibling reads', async () => {
+  const { collector, observation, event } = catalogCase(4);
+  let started = 0;
+  const players = await collector.resolvePlayers('401892458', observation, JSON.stringify(event), AbortSignal.timeout(2_000),
     async (_url, signal) => {
-      if (started++ === 0) return '{broken-json';
-      return new Promise<string>((_resolve, reject) => {
-        const cancel = () => { canceled++; reject(signal.reason); };
-        if (signal.aborted) cancel();else signal.addEventListener('abort', cancel, { once: true });
-      });
-    }),error => error instanceof Error && error.message === 'parser-changed');
-  assert.equal(started,4);assert.equal(canceled,3);assert.ok(Date.now()-startedAt<2_000);
+      const id = String(++started);
+      if (id === '1') return '{broken-json';
+      await new Promise<void>(resolve => setImmediate(resolve));
+      signal.throwIfAborted();
+      return JSON.stringify([{ id, source: 'golf', streamNo: 1, embedUrl: `https://embed.st/embed/golf/${id}/1` }]);
+    });
+  assert.equal(started, 4);
+  assert.deepEqual(players.map(player => player.locator.provider === 'catalog-stream' ? player.locator.sourceId : null), ['2', '3', '4']);
 });
 
-test('an invalid streamed row keeps valid source siblings instead of canceling their reads',async()=>{
-  const {collector,observation,event}=streamedCase(4);
+test('an invalid catalog row keeps valid source siblings instead of canceling their reads',async()=>{
+  const {collector,observation,event}=catalogCase(4);
   let started=0;
   const players=await collector.resolvePlayers('401892458',observation,JSON.stringify(event),AbortSignal.timeout(2_000),async()=>{
     const id=String(++started);

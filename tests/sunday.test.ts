@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseScoreboard, scoreboardFeedData, scoreboardWeek, validFeedUrl, priority } from '../lib/sunday.ts';
+import { validFeedUrl, priority } from '../lib/sunday.ts';
+import { parseScoreboard, scoreboardFeedData, scoreboardWeek } from '../lib/football/adapters/schedule.ts';
 import { compatiblePlayers } from '../lib/football/adapters/sources.ts';
 import type { Observation } from '../lib/football/shared.ts';
 import type { Game } from '../lib/sunday.ts';
@@ -15,6 +16,7 @@ test('scoreboard keeps ESPN scores and home/away identity',() => {
   ],situation:{isRedZone:true,possession:'h'}}]}]};
   const [parsed] = parseScoreboard(data);
   assert.equal(parsed.id,'9');
+  assert.deepEqual(parsed.eventRef, {provider:'espn',league:'nfl',id:'9'});
   assert.equal(parsed.home.id,'espn:nfl:1');
   assert.equal(parsed.home.score,'7');
   assert.equal(parsed.away.score,null);

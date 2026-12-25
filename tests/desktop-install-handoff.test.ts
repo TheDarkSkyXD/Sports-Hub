@@ -35,6 +35,7 @@ test('Install keeps the window open until the local server stops, then starts th
     visible = true;
     webContents = Object.assign(new EventEmitter(), {
       mainFrame: { url: '' },
+      isDestroyed: () => false,
       setWindowOpenHandler: () => {},
       send: () => {},
       executeJavaScript: async (script: string) => {
@@ -123,12 +124,14 @@ test('Install keeps the window open until the local server stops, then starts th
     stop: () => { events.push('observer stopped'); },
   };
   const dependency = (name: string) => {
+    if (name === './settings-overlay.cjs') return require('../desktop/settings-overlay.cjs');
     if (name === './closed-stdio.cjs') return {};
     if (name === './security.cjs') return require('../desktop/security.cjs');
     if (name === 'electron') return {
       session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {}, setDisplayMediaRequestHandler() {} }) },
       app, autoUpdater, BrowserWindow: FakeWindow,
-      ipcMain: { handle: (channel: string, handler: (event: unknown) => Promise<unknown>) => handlers.set(channel, handler) },
+      ipcMain: { handle: (channel: string, handler: (event: unknown) => Promise<unknown>) => handlers.set(channel, handler),
+        removeHandler: (channel: string) => handlers.delete(channel) },
       shell: { openExternal: async () => {} }, powerMonitor: new EventEmitter(),
       Notification: { isSupported: () => false },
     };

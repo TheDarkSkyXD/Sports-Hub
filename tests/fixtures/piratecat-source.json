@@ -1,0 +1,293 @@
+{
+  "date": "2026-10-25",
+  "games": [
+    {
+      "id": "628972",
+      "home_team": "New Orleans Saints",
+      "away_team": "Pittsburgh Steelers",
+      "game_date": "2026-10-25 09:30:00",
+      "sport_name": "NFL",
+      "home_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=new-orleans-saints=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=new-orleans-saints=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=new-orleans-saints=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=new-orleans-saints=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=new-orleans-saints=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=new-orleans-saints=ch06"
+        }
+      ],
+      "away_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=pittsburgh-steelers=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=pittsburgh-steelers=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=pittsburgh-steelers=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=pittsburgh-steelers=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=pittsburgh-steelers=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=pittsburgh-steelers=ch06"
+        }
+      ],
+      "status": "post"
+    },
+    {
+      "id": "628974",
+      "home_team": "Tennessee Titans",
+      "away_team": "Cleveland Browns",
+      "game_date": "2026-10-25 13:00:00",
+      "sport_name": "NFL",
+      "home_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=tennessee-titans=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=tennessee-titans=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=tennessee-titans=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=tennessee-titans=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=tennessee-titans=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=tennessee-titans=ch06"
+        }
+      ],
+      "away_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=cleveland-browns=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=cleveland-browns=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=cleveland-browns=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=cleveland-browns=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=cleveland-browns=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=cleveland-browns=ch06"
+        }
+      ],
+      "status": "post"
+    },
+    {
+      "id": "628984",
+      "home_team": "Utah Jazz",
+      "away_team": "Los Angeles Lakers",
+      "game_date": "2026-10-25 17:00:00",
+      "sport_name": "NBA",
+      "home_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=utah-jazz=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=utah-jazz=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=utah-jazz=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=utah-jazz=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=utah-jazz=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=utah-jazz=ch06"
+        }
+      ],
+      "away_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=los-angeles-lakers=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=los-angeles-lakers=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=los-angeles-lakers=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=los-angeles-lakers=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=los-angeles-lakers=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=los-angeles-lakers=ch06"
+        }
+      ],
+      "status": "in"
+    },
+    {
+      "id": "628967",
+      "home_team": "Chicago Blackhawks",
+      "away_team": "Florida Panthers",
+      "game_date": "2026-10-25 15:00:00",
+      "sport_name": "NHL",
+      "home_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=chicago-blackhawks=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=chicago-blackhawks=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=chicago-blackhawks=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=chicago-blackhawks=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=chicago-blackhawks=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=chicago-blackhawks=ch06"
+        }
+      ],
+      "away_streams": [
+        {
+          "key": "ch01",
+          "label": "Stream 1",
+          "url": "/smartplayer.php?hd=florida-panthers=ch01"
+        },
+        {
+          "key": "ch02",
+          "label": "Stream 2",
+          "url": "/smartplayer.php?hd=florida-panthers=ch02"
+        },
+        {
+          "key": "ch03",
+          "label": "Stream 3",
+          "url": "/smartplayer.php?hd=florida-panthers=ch03"
+        },
+        {
+          "key": "ch04",
+          "label": "Stream 4",
+          "url": "/smartplayer.php?hd=florida-panthers=ch04"
+        },
+        {
+          "key": "ch05",
+          "label": "Stream 5",
+          "url": "/smartplayer.php?hd=florida-panthers=ch05"
+        },
+        {
+          "key": "ch06",
+          "label": "Stream 6",
+          "url": "/smartplayer.php?hd=florida-panthers=ch06"
+        }
+      ],
+      "status": "post"
+    }
+  ]
+}

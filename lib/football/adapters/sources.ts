@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { createNativeCollector, type NativeCollector } from '../../../native/collector/bridge.cjs';
+import { createNativeCollector, type NativeCollector, type NativePipeline } from '../../../native/collector/bridge.cjs';
 import { CatalogStreamLocatorSchema, EventPageLocatorSchema, GoozLocatorSchema, MissingPlayerReasonSchema,
   ObservationSchema, ResolvedPlayerSchema, StreamcenterLocatorSchema, SwacLocatorSchema, TvappLocatorSchema,
   type MissingPlayerReason, type Observation, type ResolvedPlayer } from '../shared.ts';
@@ -10,6 +10,7 @@ export { SOURCE_REGISTRY as SOURCES } from '../source-registry.ts';
 
 const ListingResultSchema = z.object({
   observations: z.array(ObservationSchema),
+  changedDetails: z.array(z.string()).optional(),
   outcome: z.enum(['parsed', 'empty', 'unsupported', 'parser-changed']),
 });
 const ReadOutcomeSchema = z.discriminatedUnion('kind', [
@@ -46,6 +47,7 @@ function readFailure(failure: { message: string; retryAfterMs?: number | null })
 
 type FixtureScript = {
   url: string;
+  clockMs?: number;
   method?: 'GET' | 'POST';
   requestBody?: string;
   status?: number;
@@ -68,6 +70,17 @@ function players(value: string): ResolvedPlayer[] {
 
 type ResolveReadResult = { kind: 'read-ok'; body: string } |
   { kind: 'read-failed'; error: { name: string; message: string; readErrorId: number } };
+
+export function createSourceRunner(collector = createNativeCollector()) {
+  return (pipeline: NativePipeline) => {
+    pipeline.attachCollector(collector);
+    return async (id: number, at: number | undefined, signal: AbortSignal) => {
+      const page = await pipeline.collect(id, at);
+      signal.throwIfAborted();
+      return page ? readBrowserSourcePage(page, signal) : null;
+    };
+  };
+}
 
 function collectorFacade(native: NativeCollector) {
   async function readHtml(url: string, signal: AbortSignal): Promise<string> {
@@ -97,6 +110,9 @@ function collectorFacade(native: NativeCollector) {
 
   function parseListings(source: ListingSource, html: string, now: number): ListingResult {
     return decode(native.parseListings(JSON.stringify(source), html, now), ListingResultSchema);
+  }
+  function parseListingBatch(sources: readonly ListingSource[], html: string, now: number): ListingResult[] {
+    return decode(native.parseListingBatch(JSON.stringify(sources), html, now), z.array(ListingResultSchema).length(sources.length));
   }
   function enrichObservation(observation: Observation, html: string): Observation {
     return decode(native.enrichObservation(JSON.stringify(observation), html), ObservationSchema);
@@ -159,7 +175,7 @@ function collectorFacade(native: NativeCollector) {
     return resolvePlayers(gameId, observation, html, signal, read);
   }
   return {
-    readHtml, parseListings, enrichObservation, compatiblePlayers, missingPlayerReason, resolvePlayers, tvappPlayers,
+    readHtml, parseListings, parseListingBatch, enrichObservation, compatiblePlayers, missingPlayerReason, resolvePlayers, tvappPlayers,
     allowedDiscoveryUrl: (value: string) => native.allowedDiscoveryUrl(value),
     digest: (value: string) => native.digest(value),
     parseKickoff: (value: string) => native.parseKickoff(value),
@@ -174,6 +190,8 @@ function current() { return production ??= collectorFacade(createNativeCollector
 export function createFixtureCollector() { return collectorFacade(createNativeCollector(true)); }
 export const readHtml = (url: string, signal: AbortSignal) => current().readHtml(url, signal);
 export const parseListings = (source: ListingSource, html: string, now: number) => current().parseListings(source, html, now);
+export const parseListingBatch = (sources: readonly ListingSource[], html: string, now: number) =>
+  current().parseListingBatch(sources, html, now);
 export const enrichObservation = (row: Observation, html: string) => current().enrichObservation(row, html);
 export const compatiblePlayers = (gameId: string, row: Observation, html: string) => current().compatiblePlayers(gameId, row, html);
 export const missingPlayerReason = (row: Observation, html: string) => current().missingPlayerReason(row, html);

@@ -82,3 +82,27 @@ test('recognized PNG tails and WebP EXIF payloads support bounded published offs
   for(const invalid of [ts.subarray(0,ts.length-1),Buffer.alloc(188*3),Buffer.concat([Buffer.from('TIKTIKTSGZ'),Buffer.from('badgzip')])])await assert.rejects(decodeWrappedMedia(Buffer.concat([png,prefix,invalid]),new AbortController().signal));
   await assert.rejects(decodeWrappedMedia(Buffer.concat([png,prefix,Buffer.from('TIKTIKTSGZ'),gzipSync(Buffer.alloc(33*1024*1024))]),new AbortController().signal));
 });
+
+test('desktop pixel wrappers discard alpha and require a complete WebP container', async () => {
+  const {decodeWrappedMedia} = require('../desktop/wrapped-media.cjs');
+  const signal = new AbortController().signal;
+  const ts = Buffer.alloc(188 * 3);
+  for (let i = 0; i < ts.length; i += 188) ts[i] = 0x47;
+  const compressed = gzipSync(ts);
+  const pixels = Buffer.alloc(Math.ceil((12 + compressed.length) / 3) * 3);
+  pixels.write('TIKTIKPX');
+  pixels.writeUInt32BE(compressed.length, 8);
+  compressed.copy(pixels, 12);
+  const rgba = await sharp(pixels, {raw: {width: pixels.length / 3, height: 1, channels: 3}})
+    .ensureAlpha().png().toBuffer();
+  assert.deepEqual(await decodeWrappedMedia(rgba, signal), ts);
+
+  const riff = Buffer.alloc(20);
+  riff.write('RIFF');
+  riff.writeUInt32LE(12 + ts.length + 2, 4);
+  riff.write('WEBP', 8);
+  riff.write('EXIF', 12);
+  riff.writeUInt32LE(ts.length, 16);
+  const truncated = Buffer.concat([riff, ts, Buffer.alloc(2)]);
+  await assert.rejects(decodeWrappedMedia(truncated, signal));
+});

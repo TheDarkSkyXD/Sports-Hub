@@ -60,6 +60,13 @@ for(const failedAtStart of [false,true])test(failedAtStart?
     if(reply.kind!=='sources')throw new Error('Expected source inventory');
     const row=reply.snapshot.games.find(row=>row.gameId===game.id);
     assert.ok(row);
+    for(const sourceId of ['fixture','sportsurge-v2','streameast']){
+      const source=await coordinator.command({kind:'source-games',sourceId});
+      assert.equal(source.kind,'source-games');
+      const feeds=row.candidates.filter(candidate=>candidate.sourceIds.includes(sourceId))
+        .map(({id,label,availability})=>({candidateId:id,label,availability}));
+      assert.deepEqual(source.snapshot,{sourceId,games:feeds.length?[{gameId:game.id,name:game.name,feeds}]:[]});
+    }
     return {working:row.workingChoiceCount,sources:row.candidates.filter(candidate=>candidate.availability.kind==='playable')
       .flatMap(candidate=>candidate.sourceIds).sort()};
   };

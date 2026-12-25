@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { COLLEGE_TEAM_CATALOG } from '../lib/football/domain/college-teams.generated.ts';
+import COLLEGE_TEAM_CATALOG from '../lib/football/domain/college-teams.generated.json' with {type: 'json'};
 import { matchObservation, normalizedName } from '../lib/football/domain/matching.ts';
-import { parseScoreboard } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import { buildCatalog } from '../scripts/generate-college-team-catalog.mjs';
 import type { Game, Observation } from '../lib/football/shared.ts';
 
@@ -12,6 +12,19 @@ const opponent: Game['away'] = {id:'fixture:opponent',name:'Synthetic Opponent',
 const team = (id: string, name: string, aliases: string[] = []): Game['home'] => ({id,name,short:name,abbreviation:name,aliases,color:'112233',score:null});
 const game = (id: string, home: Game['home'], away: Game['away'] = opponent): Game => ({id,league:'ncaaf',name:`${home.name} vs ${away.name}`,date:new Date(now).toISOString(),home,away,status:'pre',lifecycle:'scheduled',detail:'Scheduled',redzone:false});
 const observation = (first: string, second = 'Synthetic Opponent', kickoff: number | null = now): Observation => ({id:'fixture:event',sourceId:'fixture',url:'https://example.org/event',title:`${first} vs ${second}`,teams:[first,second],league:'ncaaf',rawTime:null,kickoff,observedAt:now,parserVersion:1});
+
+test('college rankings do not hide a matchup or override an opponent or date',()=>{
+  const bowl=game('ncaaf-401874406',team('espn:ncaaf:333','Alabama Crimson Tide'),team('espn:ncaaf:2132','Cincinnati Bearcats'));
+  const playoff=game('ncaaf-401874295',team('espn:ncaaf:252','BYU Cougars'),team('espn:ncaaf:84','Indiana Hoosiers'));
+  const games=[bowl,playoff];
+  for(const [first,second,expected] of [['Cincinnati','13 Alabama',bowl],['9 Indiana','8 BYU',playoff],['#8 BYU','No. 9 Indiana',playoff]] as const){
+    assert.deepEqual(matchObservation(observation(first,second),games,now),{kind:'matched',gameId:expected.id});
+  }
+  for(const row of [observation('9 Indiana','13 Alabama'),observation('26 Alabama','Cincinnati'),
+    observation('9 Indiana','8 BYU',now+86_400_000),{...observation('9 Indiana','8 BYU'),title:'Cincinnati vs 13 Alabama'}]){
+    assert.equal(matchObservation(row,games,now).kind,'unmatched');
+  }
+});
 
 test('Albany matches UAlbany against Delaware State without matching Albany State',()=>{
   const delawareState=team('espn:ncaaf:2169','Delaware State Hornets');

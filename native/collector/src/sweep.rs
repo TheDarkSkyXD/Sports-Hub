@@ -1,10 +1,9 @@
 use crate::{
     browser::{
-        BrowserFailure, BrowserKind, CatalogIssue, CatalogState, CategoryState, RejectedGame,
-        ServerPlayer, SportsurgeDetail, SportsurgeEvent, StreameastDetail, StreameastEvent,
-        sportsurge_category, sportsurge_detail, streameast_active_free_server_url,
-        streameast_category, streameast_detail, streameast_free_server_urls,
-        streameast_server_player,
+        BrowserFailure, BrowserKind, CatalogIssue, CatalogState, CategoryResult, CategoryState,
+        RejectedGame, ServerAvailability, SportsurgeDetail, SportsurgeEvent, StreameastDetail,
+        StreameastEvent, sportsurge_category_doc, sportsurge_detail, streameast_category,
+        streameast_server_player, streameast_sweep_detail,
     },
     registry::SourceRegistry,
     types::League,
@@ -335,9 +334,8 @@ enum Phase {
 
 struct CurrentDetail {
     event_url: String,
-    html: String,
-    server_urls: Vec<String>,
-    free_pages: HashMap<String, ServerPlayer>,
+    detail: StreameastDetail,
+    next_server: usize,
     unresolved_read: bool,
 }
 
@@ -346,7 +344,7 @@ pub struct BrowserSweep {
     catalog: BrowserCatalog,
     accepted: BrowserCatalog,
     category_urls: Vec<(League, String)>,
-    category_pages: HashMap<String, ReadResult>,
+    shared_categories: HashMap<League, CategoryResult<SportsurgeEvent>>,
     pending: Vec<String>,
     resume_category: Option<usize>,
     admitted: usize,
@@ -410,7 +408,7 @@ impl BrowserSweep {
             accepted: catalog.clone(),
             catalog,
             category_urls,
-            category_pages: HashMap::new(),
+            shared_categories: HashMap::new(),
             pending: Vec::new(),
             resume_category: None,
             admitted: 0,
@@ -501,7 +499,7 @@ impl BrowserSweep {
                 self.accepted = self.catalog.clone();
                 self.apply_ack(ack)?;
                 self.catalog.increment_sequence();
-                Ok(self.after_publish(registry, next, now))
+                Ok(self.after_publish(next, now))
             }
             (
                 Phase::AwaitPublish { id, next },
@@ -557,28 +555,63 @@ impl BrowserSweep {
         read: ReadResult,
         now: i64,
     ) -> SweepAction {
-        let (league, url) = self.category_urls[index].clone();
+        let (league, url) = &self.category_urls[index];
         if self.kind == BrowserKind::Sportsurge {
-            self.category_pages.insert(url, read.clone());
+            let page = match &read {
+                ReadResult::Ok(body) => Ok((crate::html::HtmlDoc::parse(body), body)),
+                ReadResult::Failed(reason) => Err(*reason),
+            };
+            let parse = |league| match &page {
+                Ok((doc, body)) => sportsurge_category_doc(doc, body, league, registry),
+                Err(reason) => CategoryResult {
+                    failure: Some(*reason),
+                    events: vec![],
+                    rejected_games: vec![],
+                    catalog_issues: vec![],
+                },
+            };
+            for (other, page) in &self.category_urls[index + 1..] {
+                if page == url {
+                    self.shared_categories.insert(*other, parse(*other));
+                }
+            }
+            return self.accept_sportsurge_category(index, parse(*league), now);
         }
         let failure = match read {
-            ReadResult::Ok(body) => match &mut self.catalog {
-                BrowserCatalog::Sportsurge(catalog) => {
-                    let parsed = sportsurge_category(&body, league, registry);
+            ReadResult::Ok(body) => {
+                let parsed = streameast_category(&body, *league, registry);
+                if let BrowserCatalog::Streameast(catalog) = &mut self.catalog {
                     catalog.events.extend(parsed.events);
                     catalog.rejected_games.extend(parsed.rejected_games);
-                    catalog.catalog_issues.extend(parsed.catalog_issues);
-                    parsed.failure
                 }
-                BrowserCatalog::Streameast(catalog) => {
-                    let parsed = streameast_category(&body, league, registry);
-                    catalog.events.extend(parsed.events);
-                    catalog.rejected_games.extend(parsed.rejected_games);
-                    parsed.failure
-                }
-            },
+                parsed.failure
+            }
             ReadResult::Failed(reason) => Some(reason),
         };
+        self.publish_category(index, failure, now)
+    }
+
+    fn accept_sportsurge_category(
+        &mut self,
+        index: usize,
+        parsed: CategoryResult<SportsurgeEvent>,
+        now: i64,
+    ) -> SweepAction {
+        if let BrowserCatalog::Sportsurge(catalog) = &mut self.catalog {
+            catalog.events.extend(parsed.events);
+            catalog.rejected_games.extend(parsed.rejected_games);
+            catalog.catalog_issues.extend(parsed.catalog_issues);
+        }
+        self.publish_category(index, parsed.failure, now)
+    }
+
+    fn publish_category(
+        &mut self,
+        index: usize,
+        failure: Option<BrowserFailure>,
+        now: i64,
+    ) -> SweepAction {
+        let league = self.category_urls[index].0;
         self.catalog.categories_mut().set(
             league,
             match failure {
@@ -597,14 +630,9 @@ impl BrowserSweep {
         }
     }
 
-    fn after_publish(
-        &mut self,
-        registry: &SourceRegistry,
-        next: AfterPublish,
-        now: i64,
-    ) -> SweepAction {
+    fn after_publish(&mut self, next: AfterPublish, now: i64) -> SweepAction {
         match next {
-            AfterPublish::Initial => self.next_category(registry, 0, now),
+            AfterPublish::Initial => self.next_category(0, now),
             AfterPublish::Category(index) => {
                 if self.kind == BrowserKind::Sportsurge {
                     let league = self.category_urls[index - 1].0;
@@ -639,13 +667,13 @@ impl BrowserSweep {
                         }
                     }
                 }
-                self.next_category(registry, index, now)
+                self.next_category(index, now)
             }
             AfterPublish::DetailPreparse(url, read) => {
                 if !self.catalog.event_is_pending(&url)
                     && let Some(index) = self.resume_category.take()
                 {
-                    self.next_category(registry, index, now)
+                    self.next_category(index, now)
                 } else {
                     self.detail_read_settled(&url, read, now)
                 }
@@ -654,7 +682,7 @@ impl BrowserSweep {
                 self.server_read_settled(&event_url, &server_url, read, now)
             }
             AfterPublish::DetailFinal => match self.resume_category.take() {
-                Some(index) => self.next_category(registry, index, now),
+                Some(index) => self.next_category(index, now),
                 None => self.next_detail_or_finish(now),
             },
             AfterPublish::Final | AfterPublish::RateLimit => self.done(),
@@ -662,17 +690,15 @@ impl BrowserSweep {
         }
     }
 
-    fn next_category(&mut self, registry: &SourceRegistry, index: usize, now: i64) -> SweepAction {
+    fn next_category(&mut self, index: usize, now: i64) -> SweepAction {
         if let Some((league, url)) = self.category_urls.get(index).cloned() {
             if self.catalog.categories().0.iter().any(|(item, state)| {
                 *item == league && matches!(state, CategoryState::Collected { .. })
             }) {
-                return self.next_category(registry, index + 1, now);
+                return self.next_category(index + 1, now);
             }
-            if self.kind == BrowserKind::Sportsurge
-                && let Some(read) = self.category_pages.get(&url).cloned()
-            {
-                return self.category_read(registry, index, read, now);
+            if let Some(parsed) = self.shared_categories.remove(&league) {
+                return self.accept_sportsurge_category(index, parsed, now);
             }
             self.read(
                 url,
@@ -864,19 +890,10 @@ impl BrowserSweep {
                         .iter()
                         .find(|event| event.url == url)
                         .expect("pending event exists");
-                    let server_urls = streameast_free_server_urls(&html, event);
-                    let mut free_pages = HashMap::new();
-                    if let Some(active) = streameast_active_free_server_url(&html, event) {
-                        free_pages.insert(
-                            active.clone(),
-                            streameast_server_player(&html, event, &active),
-                        );
-                    }
                     self.current_detail = Some(CurrentDetail {
                         event_url: url.to_owned(),
-                        html,
-                        server_urls,
-                        free_pages,
+                        detail: streameast_sweep_detail(&html, event, now),
+                        next_server: 0,
                         unresolved_read: false,
                     });
                     self.next_server_or_finalize(now)
@@ -893,24 +910,30 @@ impl BrowserSweep {
             self.current_detail = None;
             return self.next_detail_or_finish(now);
         }
-        while !current.server_urls.is_empty() {
-            let server_url = current.server_urls.remove(0);
-            if current.free_pages.contains_key(&server_url) {
-                continue;
+        if let StreameastDetail::Collected { servers, .. } = &current.detail {
+            while let Some(server) = servers.get(current.next_server) {
+                current.next_server += 1;
+                if server.availability != ServerAvailability::FreeUnresolved {
+                    continue;
+                }
+                let server_url = server.url.clone();
+                let event_url = current.event_url.clone();
+                let league = self
+                    .catalog
+                    .event_league(&event_url)
+                    .expect("pending event has league");
+                return self.read(
+                    server_url.clone(),
+                    BrowserRole::Server,
+                    league,
+                    ReadContext::Server(event_url, server_url),
+                );
             }
-            let event_url = current.event_url.clone();
-            let league = self
-                .catalog
-                .event_league(&event_url)
-                .expect("pending event has league");
-            return self.read(
-                server_url.clone(),
-                BrowserRole::Server,
-                league,
-                ReadContext::Server(event_url, server_url),
-            );
         }
-        let current = self.current_detail.take().unwrap();
+        let mut current = self.current_detail.take().unwrap();
+        if let StreameastDetail::Collected { at, .. } = &mut current.detail {
+            *at = now;
+        }
         self.unresolved_read |= current.unresolved_read;
         if let BrowserCatalog::Streameast(catalog) = &mut self.catalog
             && let Some(event) = catalog
@@ -918,7 +941,7 @@ impl BrowserSweep {
                 .iter_mut()
                 .find(|event| event.url == current.event_url)
         {
-            event.detail = streameast_detail(&current.html, event, now, &current.free_pages);
+            event.detail = current.detail;
         }
         self.publish(AfterPublish::DetailFinal)
     }
@@ -942,9 +965,6 @@ impl BrowserSweep {
             }
             ReadResult::Failed(_) => {
                 if let Some(current) = self.current_detail.as_mut() {
-                    current
-                        .free_pages
-                        .insert(server_url.to_owned(), ServerPlayer::Unknown);
                     current.unresolved_read = true;
                 }
                 self.next_server_or_finalize(now)
@@ -952,11 +972,12 @@ impl BrowserSweep {
             ReadResult::Ok(page) => {
                 if let BrowserCatalog::Streameast(catalog) = &self.catalog
                     && let Some(event) = catalog.events.iter().find(|event| event.url == event_url)
+                    && let Some(current) = self.current_detail.as_mut()
+                    && let StreameastDetail::Collected { servers, .. } = &mut current.detail
+                    && let Some(server) = servers[..current.next_server].last_mut()
+                    && server.url == server_url
                 {
-                    let player = streameast_server_player(&page, event, server_url);
-                    if let Some(current) = self.current_detail.as_mut() {
-                        current.free_pages.insert(server_url.to_owned(), player);
-                    }
+                    server.availability = streameast_server_player(&page, event, server_url).into();
                 }
                 self.next_server_or_finalize(now)
             }
@@ -1176,6 +1197,8 @@ mod tests {
         let run_id = "11111111-1111-4111-8111-111111111111".to_owned();
         let (mut sweep, mut action) = BrowserSweep::begin(registry, kind, run_id, at).unwrap();
         let mut checkpoints = Vec::new();
+        crate::html::PARSE_COUNT.set(0);
+        let mut reads = 0;
         let east_url =
             "https://v2.streameast.ga/cfb/montana-state-bobcats-vs-idaho-vandals-1790994600/";
         let surge_positive = "<main id=\"match-list-container\"><a class=\"match-row\" href=\"watch-123-cfb-away-home/\"><span class=\"match-row-team-name\">Away</span><span class=\"match-row-team-name\">Home</span></a></main>";
@@ -1215,6 +1238,7 @@ mod tests {
                                 BrowserRole::Server => "<iframe src=\"https://streame.center/stream-east/ch33.php\"></iframe>".to_owned(),
                             },
                         };
+                        reads += 1;
                         SweepResult::ReadOk { id, body }
                     }
                 }
@@ -1223,6 +1247,11 @@ mod tests {
                     SweepResult::PublishOk { id, ack: None }
                 }
                 SweepAction::Done { catalog, .. } => {
+                    assert_eq!(
+                        crate::html::PARSE_COUNT.get(),
+                        reads,
+                        "{kind:?} must parse each page once"
+                    );
                     return json!({"final": catalog, "checkpoints": checkpoints});
                 }
                 SweepAction::Failed { reason } => panic!("unexpected failure: {reason:?}"),
@@ -1627,7 +1656,7 @@ mod tests {
             SweepAction::Publish { .. }
         ));
         assert!(matches!(
-            sweep.next_category(&registry, 9, now),
+            sweep.next_category(9, now),
             SweepAction::Publish { .. }
         ));
         assert!(matches!(

@@ -1,14 +1,14 @@
 import type { CandidateLocator } from '../../football/shared.ts';
-import type { PlaybackProvider, ProviderPlayback } from '../provider.ts';
-import { validEventPagePair } from './event-page-policy.ts';
+import type { PlaybackProvider, ProviderPlayback, ProviderPurpose } from '../provider.ts';
 import { observedPublicPage, publishedPublicVideo } from './public-page.ts';
 import { publishedTopstreamerVideo } from './topstreamer.ts';
 import {nativeDomain} from '../../football/domain/native.ts';
+import {nativePlayback} from '../../../native/collector/bridge.cjs';
 import {z} from 'zod';
 
 type EventPageLocator = Extract<CandidateLocator,{provider:'event-page'}>;
-type OpenPage = (destination:URL,signal:AbortSignal,purpose:'playback'|'probe',embeddedEvent?:URL)=>Promise<ProviderPlayback|null>;
-const channelSourceHosts = ['methstreams.st', 'crackstreams.st', 'buffstreams.ch', 'methstreams.vg'];
+type OpenPage = (destination:URL,signal:AbortSignal,purpose:ProviderPurpose,embeddedEvent?:URL)=>Promise<ProviderPlayback|null>;
+const eventRoute = z.enum(['public','topstreamer','embedded','direct']).nullable();
 
 export function eventPageProbeIdentity(locator:EventPageLocator):string {
   return nativeDomain('eventPageProbeIdentity',[locator],z.string());
@@ -16,24 +16,21 @@ export function eventPageProbeIdentity(locator:EventPageLocator):string {
 
 export function eventPageProvider(openPage:OpenPage=observedPublicPage):PlaybackProvider<EventPageLocator> {
   return {provider:'event-page',async open(locator,signal,purpose='playback') {
-    if (!validEventPagePair(locator.eventUrl,locator.serverUrl)) throw new Error('Unsupported event page');
-    if (new URL(locator.eventUrl).hostname==='ppv.st') {
+    const route=nativeDomain('eventPlaybackRoute',[locator.eventUrl,locator.serverUrl,locator.gameId],eventRoute);
+    if (!route) throw new Error('Unsupported event page');
+    const event=new URL(locator.eventUrl);
+    const server=new URL(locator.serverUrl);
+    if (route==='public' && purpose!=='probe' && nativePlayback().isPlayerDocument(server.href)) {
+      return {root:null,player:{url:server.href,referer:event.href},close(){}};
+    }
+    if (route==='public'||route==='topstreamer') {
       try {
-        const staticPlayback=await publishedPublicVideo(new URL(locator.serverUrl),new URL(locator.eventUrl),signal);
-        if (staticPlayback) return staticPlayback;
+        const read=route==='public'?publishedPublicVideo:publishedTopstreamerVideo;
+        const playback=await read(server,event,signal);
+        if (playback) return playback;
       } catch(error) { if(signal.aborted) throw error; }
     }
-    const eventHost=new URL(locator.eventUrl).hostname;
-    if (channelSourceHosts.includes(eventHost)&&
-      ['fxtrend.st','foxiy.st'].includes(new URL(locator.serverUrl).hostname)) {
-      try {
-        const staticPlayback=await publishedTopstreamerVideo(new URL(locator.serverUrl),new URL(locator.eventUrl),signal);
-        if (staticPlayback) return staticPlayback;
-      } catch(error) { if(signal.aborted) throw error; }
-    }
-    const eventUrl=new URL(locator.eventUrl);
-    const embeddedEvent=['nflstreams.org','ms.buffstream.io'].includes(eventUrl.hostname)?eventUrl:undefined;
-    const playback=await openPage(new URL(locator.serverUrl),signal,purpose,embeddedEvent);
+    const playback=await openPage(server,signal,purpose,route==='embedded'?event:undefined);
     if (!playback) throw new Error('Event page did not publish supported media');
     return playback;
   }};

@@ -17,6 +17,9 @@ test('observer recognizes DASH and compatible native container MIME types withou
     ['https://media.example/video.mp4','text/html',null],
     ['https://media.example/main.mpd','application/xhtml+xml',null],
     ['https://media.example/unrelated','application/json',null],
+    ['https://media.example/unrelated','application/x-mpegurl-metadata',null],
+    ['https://media.example/stream',' Video/MP2T ; charset=binary','mpegts'],
+    ['https://media.example/stream','application/vnd.apple.mpegurl; charset=utf-8','hls'],
   ])assert.equal(observedMediaKind(url,type),kind,`${url} ${type}`);
 });
 

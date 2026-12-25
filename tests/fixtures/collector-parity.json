@@ -51,15 +51,15 @@
       {
         "id": "tvapp",
         "sourceId": "tvapp",
-        "body": "[{\"id\":\"illinois-vs-purdue-2498915\",\"title\":\"Illinois vs Purdue\",\"category\":\"american-football\",\"date\":1791055800000,\"teams\":{\"home\":{\"name\":\"Illinois\"},\"away\":{\"name\":\"Purdue\"}},\"sources\":[{\"source\":\"delta\",\"id\":\"live_cfb_illinois-purdue-live-streaming-663664065\"}]},{\"id\":\"illinois-vs-purdue-2498915\",\"title\":\"Illinois vs Purdue\",\"category\":\"american-football\",\"date\":1791055800000,\"teams\":{\"home\":{\"name\":\"Illinois\"},\"away\":{\"name\":\"Purdue\"}},\"sources\":[{\"source\":\"delta\",\"id\":\"live_cfb_illinois-purdue-live-streaming-663664065\"}]}]",
-        "detail": "<link rel=\"canonical\" href=\"https://tvapp1.pk/watch/2498915\"><meta property=\"og:url\" content=\"https://tvapp1.pk/watch/2498915\"><meta property=\"og:title\" content=\"Illinois vs Purdue - Live Stream Free in HD | TheTVApp\"><meta name=\"description\" content=\"Watch Illinois vs Purdue live stream free in HD on TheTVApp. Multiple Premium stream sources available.\"><div id=\"player-frame\"></div><script type=\"module\" src=\"/_astro/_slug_.astro_astro_type_script_index_0_lang._mnRBTCV.js\"></script>",
+        "body": "[{\"id\":\"32251\",\"title\":\"Grand Slam of Darts | Day 2, Session 1\",\"category\":\"darts\",\"date\":1794747600000,\"sources\":[{\"source\":\"ultra\",\"id\":\"32251\"},{\"source\":\"nova\",\"id\":\"32251\",\"urls\":[\"https://taifood-blog.asia/embed/grand-slam-of-darts--day-2-session-1-32251\"]}]},{\"id\":\"32003\",\"title\":\"Ole Miss Rebels vs Oklahoma Sooners\",\"category\":\"american-football\",\"date\":1794765600000,\"sources\":[{\"source\":\"ultra\",\"id\":\"32003\"},{\"source\":\"nova\",\"id\":\"32003\",\"urls\":[\"https://taifood-blog.asia/embed/cfb/2026-11-14/miss-ou\"]}]},{\"id\":\"32003\",\"title\":\"Ole Miss Rebels vs Oklahoma Sooners\",\"category\":\"american-football\",\"date\":1794765600000,\"sources\":[{\"source\":\"ultra\",\"id\":\"32003\"},{\"source\":\"nova\",\"id\":\"32003\",\"urls\":[\"https://taifood-blog.asia/embed/cfb/2026-11-14/miss-ou\"]}]}]",
+        "detail": "<link rel=\"canonical\" href=\"https://tvapp1.pk/watch/32003\"><meta property=\"og:url\" content=\"https://tvapp1.pk/watch/32003\"><meta property=\"og:title\" content=\"Ole Miss Rebels vs Oklahoma Sooners - Live Stream Free in HD | TheTVApp\"><meta name=\"description\" content=\"Watch Ole Miss Rebels vs Oklahoma Sooners live stream free in HD on TheTVApp. Multiple Premium stream sources available.\"><div id=\"player-frame\"></div><script type=\"module\" src=\"/_astro/_slug_.astro_astro_type_script_index_0_lang._Zlj03Xd.js\"></script>",
         "gameId": "ncaaf-401858472",
         "min": 1,
         "minPlayers": 1,
         "reads": {
-          "https://api-backups.handleapi.win/matches/sport/american-football": "[{\"id\":\"illinois-vs-purdue-2498915\",\"title\":\"Illinois vs Purdue\",\"category\":\"american-football\",\"date\":1791055800000,\"teams\":{\"home\":{\"name\":\"Illinois\"},\"away\":{\"name\":\"Purdue\"}},\"sources\":[{\"source\":\"delta\",\"id\":\"live_cfb_illinois-purdue-live-streaming-663664065\"}]}]",
-          "https://api-backups.handleapi.win/streams/delta/live_cfb_illinois-purdue-live-streaming-663664065": "[{\"id\":\"live_cfb_illinois-purdue-live-streaming-663664065\",\"source\":\"delta\",\"streamNo\":1,\"language\":\"English\",\"hd\":true,\"embedUrl\":\"https://embed.st/embed/delta/live_cfb_illinois-purdue-live-streaming-663664065/1\"}]"
-        }
+          "https://tvapp1.pk/api/matches.json": "[{\"id\":\"32251\",\"title\":\"Grand Slam of Darts | Day 2, Session 1\",\"category\":\"darts\",\"date\":1794747600000,\"sources\":[{\"source\":\"ultra\",\"id\":\"32251\"},{\"source\":\"nova\",\"id\":\"32251\",\"urls\":[\"https://taifood-blog.asia/embed/grand-slam-of-darts--day-2-session-1-32251\"]}]},{\"id\":\"32003\",\"title\":\"Ole Miss Rebels vs Oklahoma Sooners\",\"category\":\"american-football\",\"date\":1794765600000,\"sources\":[{\"source\":\"ultra\",\"id\":\"32003\"},{\"source\":\"nova\",\"id\":\"32003\",\"urls\":[\"https://taifood-blog.asia/embed/cfb/2026-11-14/miss-ou\"]}]}]"
+        },
+        "at": 1794744000000
       },
       {
         "id": "ppv",
@@ -245,7 +245,7 @@
       },
       {
         "id": "vipbox-cfb",
-        "url": "https://vipbox.fm/ncaaf-schedule",
+        "url": "https://vipbox.ga/ncaaf-schedule",
         "family": "vipbox",
         "leagues": [
           "ncaaf"
@@ -253,7 +253,7 @@
       },
       {
         "id": "vipbox-nfl",
-        "url": "https://vipbox.fm/nfl-schedule",
+        "url": "https://vipbox.ga/nfl-schedule",
         "family": "vipbox",
         "leagues": [
           "nfl"
@@ -261,7 +261,7 @@
       },
       {
         "id": "vipboxtv-cfb",
-        "url": "https://www.vipboxtv.sk/ncaaf-stream",
+        "url": "https://www.vipboxtv.st/ncaaf-stream",
         "family": "vipbox",
         "leagues": [
           "ncaaf"
@@ -432,7 +432,7 @@
       },
       {
         "id": "tvapp",
-        "url": "https://api-backups.handleapi.win/matches/sport/american-football",
+        "url": "https://tvapp1.pk/api/matches.json",
         "family": "tvapp",
         "name": "TVApp",
         "kind": "catalog",
@@ -442,7 +442,7 @@
           "https://thetvapp67.st/cfb-streams",
           "https://thetvapp67.st/nfl-streams"
         ],
-        "parserVersion": 4,
+        "parserVersion": 5,
         "leagues": [
           "nfl",
           "ncaaf"
@@ -450,12 +450,12 @@
       },
       {
         "id": "tvapp-nba",
-        "url": "https://api-backups.handleapi.win/matches/sport/basketball",
+        "url": "https://tvapp1.pk/api/matches.json",
         "family": "tvapp",
         "name": "TVApp Basketball",
         "kind": "catalog",
         "publicUrls": [],
-        "parserVersion": 4,
+        "parserVersion": 5,
         "leagues": [
           "nba",
           "wnba"
@@ -463,24 +463,24 @@
       },
       {
         "id": "tvapp-nhl",
-        "url": "https://api-backups.handleapi.win/matches/sport/hockey",
+        "url": "https://tvapp1.pk/api/matches.json",
         "family": "tvapp",
         "name": "TVApp Hockey",
         "kind": "catalog",
         "publicUrls": [],
-        "parserVersion": 4,
+        "parserVersion": 5,
         "leagues": [
           "nhl"
         ]
       },
       {
         "id": "tvapp-mlb",
-        "url": "https://api-backups.handleapi.win/matches/sport/baseball",
+        "url": "https://tvapp1.pk/api/matches.json",
         "family": "tvapp",
         "name": "TVApp Baseball",
         "kind": "catalog",
         "publicUrls": [],
-        "parserVersion": 4,
+        "parserVersion": 5,
         "leagues": [
           "mlb"
         ]
@@ -678,7 +678,7 @@
       },
       {
         "id": "vipbox-nba",
-        "url": "https://vipbox.fm/basketball-schedule",
+        "url": "https://vipbox.ga/basketball-schedule",
         "family": "vipbox",
         "leagues": [
           "nba"
@@ -720,7 +720,7 @@
       },
       {
         "id": "vipbox-nhl",
-        "url": "https://vipbox.fm/hockey-schedule",
+        "url": "https://vipbox.ga/hockey-schedule",
         "family": "vipbox",
         "leagues": [
           "nhl"
@@ -1458,87 +1458,125 @@
         "parsed": {
           "observations": [
             {
-              "id": "tvapp:abd715b29cdd95cc90942529",
+              "sport": "football",
+              "id": "tvapp:987e68dde436a572a9514821",
               "sourceId": "tvapp",
-              "url": "https://tvapp1.pk/watch/2498915",
-              "title": "Illinois vs Purdue",
+              "url": "https://tvapp1.pk/watch/32003",
+              "title": "Ole Miss Rebels vs Oklahoma Sooners",
               "league": null,
               "teams": [
-                "Illinois",
-                "Purdue"
+                "Ole Miss Rebels",
+                "Oklahoma Sooners"
               ],
-              "kickoff": 1791055800000,
-              "rawTime": "2026-10-03T19:30:00.000Z",
-              "observedAt": 1791493800000,
+              "kickoff": 1794765600000,
+              "rawTime": "2026-11-15T18:00:00.000Z",
+              "observedAt": 1794744000000,
               "parserVersion": 3
             }
           ],
           "outcome": "parsed"
         },
         "enriched": {
-          "id": "tvapp:abd715b29cdd95cc90942529",
+          "sport": "football",
+          "id": "tvapp:987e68dde436a572a9514821",
           "sourceId": "tvapp",
-          "url": "https://tvapp1.pk/watch/2498915",
-          "title": "Illinois vs Purdue",
+          "url": "https://tvapp1.pk/watch/32003",
+          "title": "Ole Miss Rebels vs Oklahoma Sooners",
           "league": null,
           "teams": [
-            "Illinois",
-            "Purdue"
+            "Ole Miss Rebels",
+            "Oklahoma Sooners"
           ],
-          "kickoff": 1791055800000,
-          "rawTime": "2026-10-03T19:30:00.000Z",
-          "observedAt": 1791493800000,
+          "kickoff": 1794765600000,
+          "rawTime": "2026-11-15T18:00:00.000Z",
+          "observedAt": 1794744000000,
           "parserVersion": 3
         },
         "compatible": [
           {
-            "id": "event-page:607f717d6ea3e1abd4536576",
+            "id": "event-page:4237d79abe8b1db2da5af1f7",
             "label": "TVApp",
             "locator": {
               "provider": "event-page",
               "gameId": "ncaaf-401858472",
-              "eventUrl": "https://tvapp1.pk/watch/2498915",
-              "serverUrl": "https://tvapp1.pk/watch/2498915"
+              "eventUrl": "https://tvapp1.pk/watch/32003",
+              "serverUrl": "https://tvapp1.pk/watch/32003"
             }
           }
         ],
         "missing": "no-compatible-media",
         "resolved": [
           {
-            "id": "tvapp:f2c38f76c7f782e3804e53ab",
+            "id": "tvapp:4ac0325e0683110ba549562a",
             "label": "TVApp · Premium 1 HD",
             "locator": {
               "provider": "tvapp",
               "gameId": "ncaaf-401858472",
-              "eventUrl": "https://tvapp1.pk/watch/2498915",
-              "source": "delta",
-              "sourceId": "live_cfb_illinois-purdue-live-streaming-663664065",
+              "eventUrl": "https://tvapp1.pk/watch/32003",
+              "source": "ultra",
+              "sourceId": "32003",
               "streamNo": 1,
-              "kickoff": 1791055800000,
-              "title": "Illinois vs Purdue",
+              "kickoff": 1794765600000,
+              "title": "Ole Miss Rebels vs Oklahoma Sooners",
               "teams": [
-                "Illinois",
-                "Purdue"
+                "Ole Miss Rebels",
+                "Oklahoma Sooners"
+              ]
+            }
+          },
+          {
+            "id": "tvapp:7a3f5f573dc4d8372b9eaeb7",
+            "label": "TVApp · Premium 2 HD",
+            "locator": {
+              "provider": "tvapp",
+              "gameId": "ncaaf-401858472",
+              "eventUrl": "https://tvapp1.pk/watch/32003",
+              "source": "nova",
+              "sourceId": "32003",
+              "streamNo": 1,
+              "kickoff": 1794765600000,
+              "title": "Ole Miss Rebels vs Oklahoma Sooners",
+              "teams": [
+                "Ole Miss Rebels",
+                "Oklahoma Sooners"
               ]
             }
           }
         ],
         "tvapp": [
           {
-            "id": "tvapp:f2c38f76c7f782e3804e53ab",
+            "id": "tvapp:4ac0325e0683110ba549562a",
             "label": "TVApp · Premium 1 HD",
             "locator": {
               "provider": "tvapp",
               "gameId": "ncaaf-401858472",
-              "eventUrl": "https://tvapp1.pk/watch/2498915",
-              "source": "delta",
-              "sourceId": "live_cfb_illinois-purdue-live-streaming-663664065",
+              "eventUrl": "https://tvapp1.pk/watch/32003",
+              "source": "ultra",
+              "sourceId": "32003",
               "streamNo": 1,
-              "kickoff": 1791055800000,
-              "title": "Illinois vs Purdue",
+              "kickoff": 1794765600000,
+              "title": "Ole Miss Rebels vs Oklahoma Sooners",
               "teams": [
-                "Illinois",
-                "Purdue"
+                "Ole Miss Rebels",
+                "Oklahoma Sooners"
+              ]
+            }
+          },
+          {
+            "id": "tvapp:7a3f5f573dc4d8372b9eaeb7",
+            "label": "TVApp · Premium 2 HD",
+            "locator": {
+              "provider": "tvapp",
+              "gameId": "ncaaf-401858472",
+              "eventUrl": "https://tvapp1.pk/watch/32003",
+              "source": "nova",
+              "sourceId": "32003",
+              "streamNo": 1,
+              "kickoff": 1794765600000,
+              "title": "Ole Miss Rebels vs Oklahoma Sooners",
+              "teams": [
+                "Ole Miss Rebels",
+                "Oklahoma Sooners"
               ]
             }
           }
@@ -1752,7 +1790,8 @@
               "kickoff": 1791500400000,
               "rawTime": "2026-10-08T23:00:00.000Z",
               "observedAt": 1791493800000,
-              "parserVersion": 1
+              "parserVersion": 1,
+              "sport": "hockey"
             }
           ],
           "outcome": "parsed"
@@ -1770,7 +1809,8 @@
           "kickoff": 1791500400000,
           "rawTime": "2026-10-08T23:00:00.000Z",
           "observedAt": 1791493800000,
-          "parserVersion": 1
+          "parserVersion": 1,
+          "sport": "hockey"
         },
         "compatible": [],
         "missing": "unsupported-player",
@@ -1813,7 +1853,8 @@
               "kickoff": 1791500400000,
               "rawTime": "2026-10-08T23:00:00.000Z",
               "observedAt": 1791493800000,
-              "parserVersion": 1
+              "parserVersion": 1,
+              "sport": "hockey"
             }
           ],
           "outcome": "parsed"
@@ -1831,7 +1872,8 @@
           "kickoff": 1791500400000,
           "rawTime": "2026-10-08T23:00:00.000Z",
           "observedAt": 1791493800000,
-          "parserVersion": 1
+          "parserVersion": 1,
+          "sport": "hockey"
         },
         "compatible": [],
         "missing": "unsupported-player",
@@ -1901,7 +1943,8 @@
               "kickoff": 1791534600000,
               "rawTime": "Fri, 09 Oct 2026 08:30:00 GMT",
               "observedAt": 1791493800000,
-              "parserVersion": 1
+              "parserVersion": 1,
+              "sport": "motorsport"
             },
             {
               "id": "sportsfeed24:59370",
@@ -1913,7 +1956,8 @@
               "kickoff": 1791748800000,
               "rawTime": "Sun, 11 Oct 2026 20:00:00 GMT",
               "observedAt": 1791493800000,
-              "parserVersion": 1
+              "parserVersion": 1,
+              "sport": "motorsport"
             }
           ],
           "outcome": "parsed"
@@ -2038,7 +2082,8 @@
               "kickoff": 1791500400000,
               "rawTime": "2026-10-08T23:00:00.000Z",
               "observedAt": 1791493800000,
-              "parserVersion": 1
+              "parserVersion": 1,
+              "sport": "hockey"
             }
           ],
           "outcome": "parsed"
@@ -2056,7 +2101,8 @@
           "kickoff": 1791500400000,
           "rawTime": "2026-10-08T23:00:00.000Z",
           "observedAt": 1791493800000,
-          "parserVersion": 1
+          "parserVersion": 1,
+          "sport": "hockey"
         },
         "compatible": [],
         "missing": "unsupported-player",

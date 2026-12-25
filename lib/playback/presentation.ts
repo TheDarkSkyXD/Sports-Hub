@@ -1,6 +1,18 @@
 import {z} from 'zod';
 import {MediaCheckResultSchema,type MediaDeferralReasonSchema,type MediaFailureReason,type MediaPhase,type MediaTimings} from '../football/shared.ts';
 
+// Wait for same-turn effect cleanup before opening a provider or mounting a native player.
+export function schedulePlayerStart(start:()=>()=>void) {
+  let active=true;
+  let stop:(()=>void)|undefined;
+  queueMicrotask(()=>{if(active)stop=start();});
+  return ()=>{
+    if(!active)return;
+    active=false;
+    stop?.();
+  };
+}
+
 const capability=z.string().uuid();
 const relayUrl=z.string().refine(value=>/^\/api\/stream\/(?:media\/[a-f0-9]{48}|[^/?]+\/index\.m3u8\?[^#]+)$/.test(value));
 const fallbackUrl=z.string().max(2048).refine(value=>{
@@ -22,7 +34,7 @@ export const PresentationSchema=z.discriminatedUnion('kind',[
 ]);
 export type Presentation=z.infer<typeof PresentationSchema>;
 export type PresentationResult={kind:'ready';presentation:Presentation;timings?:MediaTimings}|
-  {kind:'deferred';reason:z.infer<typeof MediaDeferralReasonSchema>;retryAfterMs?:number;phase?:MediaPhase}|
+  {kind:'deferred';reason:z.infer<typeof MediaDeferralReasonSchema>;retryAfterMs?:number;phase?:MediaPhase;timings?:MediaTimings}|
   {kind:'unavailable';reason?:MediaFailureReason;phase?:MediaPhase};
 export function relayOutcome(value:unknown){
   try{

@@ -3,48 +3,85 @@ use chrono::{DateTime, Timelike, Utc};
 use chrono_tz::America::{Chicago, New_York};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 pub const SOURCE_REFRESH_MS: i64 = 5 * 60_000;
 pub const ACTIVE_DISCOVERY_MS: i64 = 30 * 60_000;
+pub const UNCOVERED_DISCOVERY_MS: i64 = 60_000;
 pub const IDLE_DISCOVERY_MS: i64 = 5 * 60 * 60_000;
 pub const KICKOFF_WAKE_MS: i64 = 2 * 60 * 60_000;
 pub const COLLECTION_SETTLE_MS: i64 = 60_000;
 pub const SESSION_LEASE_MS: i64 = 90_000;
 pub const GRACE_MS: i64 = 1440 * 60_000;
 pub const DEFAULT_FINISHED_GAME_RETENTION_MINUTES: i64 = 1440;
-pub const FEED_CHECK_RETENTION_MS: i64 = 24 * 3600_000;
+pub const FEED_CHECK_RETENTION_MS: i64 = 24 * 3_600_000;
 pub const INCOMPLETE_RETRY_DELAYS: [i64; 5] = [30_000, 60_000, 120_000, 300_000, 600_000];
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static PROBE_IDENTITIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FEED_ELIGIBILITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn provider_probe_identity(locator: &CandidateLocator) -> String {
+    #[cfg(test)]
+    PROBE_IDENTITIES.with(|count| count.set(count.get() + 1));
     provider_probe_identity_wire(&serde_json::to_value(locator).expect("typed locator"))
 }
 pub fn provider_probe_identity_wire(locator: &Value) -> String {
-    if locator["provider"] == "event-page" {
-        if let (Some(event_url), Some(server_url), Some(game_id)) = (
+    if let (Some(game_id), Some(player)) = (
+        locator["gameId"].as_str(),
+        match locator["provider"].as_str() {
+            Some("catalog-stream") if locator["source"] == "piratecat" => {
+                serde_json::from_value::<CandidateLocator>(locator.clone())
+                    .ok()
+                    .filter(durable_catalog_stream)
+                    .and_then(|_| locator["sourceId"].as_str())
+            }
+            Some("event-page") => locator["eventUrl"]
+                .as_str()
+                .zip(locator["serverUrl"].as_str())
+                .filter(|(event, server)| {
+                    crate::source_api::nfl_team_url(event)
+                        && crate::event_policy::valid_event_page_pair(event, server)
+                })
+                .map(|(_, server)| server),
+            _ => None,
+        },
+    ) {
+        return serde_json::to_string(&json!(["piratecat", game_id, player]))
+            .expect("typed player identity");
+    }
+    if locator["provider"] == "event-page"
+        && let (Some(event_url), Some(server_url), Some(game_id)) = (
             locator["eventUrl"].as_str(),
             locator["serverUrl"].as_str(),
             locator["gameId"].as_str(),
-        ) {
-            if let (Ok(event), Ok(server)) =
-                (url::Url::parse(event_url), url::Url::parse(server_url))
-            {
-                if matches!(
-                    event.host_str(),
-                    Some(
-                        "methstreams.st" | "crackstreams.st" | "buffstreams.ch" | "methstreams.vg"
-                    )
-                ) && matches!(server.host_str(), Some("fxtrend.st" | "foxiy.st"))
-                    && crate::event_policy::valid_event_page_pair(event_url, server_url)
-                {
-                    return serde_json::to_string(&json!([
-                        "event-page",
-                        "fxtrend",
-                        game_id,
-                        locator["serverUrl"]
-                    ]))
-                    .expect("typed identity");
-                }
-            }
+        )
+        && let (Ok(event), Ok(server)) = (url::Url::parse(event_url), url::Url::parse(server_url))
+    {
+        if matches!(
+            event.host_str(),
+            Some("sportsfeed24.st" | "sportsurgez.st" | "nbabite.vg")
+        ) && crate::event_policy::event_playback_route(event_url, server_url, game_id)
+            == Some("direct")
+        {
+            return serde_json::to_string(&("event-page", "direct", game_id, server_url))
+                .expect("direct player identity");
+        }
+        if matches!(
+            server.host_str(),
+            Some("fxtrend.st" | "foxiy.st" | "ftrnd.st")
+        ) && crate::event_policy::event_playback_route(event_url, server_url, game_id)
+            == Some("topstreamer")
+        {
+            return serde_json::to_string(&json!([
+                "event-page",
+                "fxtrend",
+                game_id,
+                locator["serverUrl"]
+            ]))
+            .expect("typed identity");
         }
     }
     serde_json::to_string(locator).expect("JSON locator")
@@ -64,33 +101,7 @@ pub fn playback_resolution(locator: &CandidateLocator) -> &'static str {
     }
 }
 fn public_https_url(value: &str) -> Option<url::Url> {
-    let authority = value
-        .strip_prefix("https://")?
-        .split(['/', '?', '#'])
-        .next()?;
-    let url = url::Url::parse(value).ok()?;
-    let host = url.host_str()?;
-    let host_port = match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.into(),
-    };
-    if authority.to_lowercase() != host_port
-        || url.as_str().len() > 2048
-        || url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some_and(|port| port != 8443)
-        || url.fragment().is_some()
-        || host.ends_with('.')
-        || !matches!(url.host(), Some(url::Host::Domain(_)))
-        || !host.contains('.')
-        || cached_regex!(r"(?:^|\.)(?:localhost|local|internal)$")
-            .unwrap()
-            .is_match(host)
-    {
-        return None;
-    }
-    Some(url)
+    crate::playback::public::public_url(value, 2048)
 }
 pub fn streameast_server_url(locator: &CandidateLocator) -> Option<String> {
     let CandidateLocator::StreameastServer {
@@ -162,26 +173,34 @@ pub fn durable_catalog_stream(locator: &CandidateLocator) -> bool {
     else {
         return false;
     };
-    let expected = match source.as_str() {
-        "streamed" => format!("https://streamed.st/watch/{event_id}"),
-        "sportsupa" => format!("https://streamed.pk/watch/{event_id}"),
-        "livesportpro" => format!("https://api.kultsport.com/api/matches/all#{event_id}"),
-        _ => return false,
-    };
-    cached_regex!(r"^[a-z][a-z0-9:-]{0,39}$")
-        .unwrap()
-        .is_match(source_name)
-        && cached_regex!(r"^[a-zA-Z0-9][a-zA-Z0-9_/-]{0,159}$")
-            .unwrap()
-            .is_match(source_id)
-        && !source_id.contains("//")
-        && !source_id.contains("..")
-        && cached_regex!(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$")
-            .unwrap()
-            .is_match(event_id)
-        && *event_url == expected
+    if crate::embed_catalog::endpoint(source).is_some() {
+        return crate::embed_catalog::valid_locator(locator);
+    }
+    if source == "piratecat" {
+        let Some(date) = event_url
+            .strip_prefix("https://piratecat.store/api_schedule.php?action=get_schedule&date=")
+        else {
+            return false;
+        };
+        let Some(local) = DateTime::<Utc>::from_timestamp_millis(*kickoff) else {
+            return false;
+        };
+        return cached_regex!(r"^[0-9]{1,20}$").unwrap().is_match(event_id)
+            && matches!(source_name.as_str(), "home" | "away")
+            && local
+                .with_timezone(&New_York)
+                .format("%Y-%m-%d")
+                .to_string()
+                == date
+            && crate::listing_json::piratecat_player_url(source_id, &format!("ch{stream_no:02}"))
+                .is_some_and(|(url, _)| url == *source_id);
+    }
+    source == "livesportpro"
+        && crate::resolver::valid_stream_reference(source_name, source_id)
+        && crate::listing_json::valid_catalog_event_id(event_id)
+        && *event_url == crate::listing_json::livesportpro_event_url(event_id)
         && (946_684_800_000..4_102_444_800_000).contains(kickoff)
-        && *stream_no <= 100
+        && (1..=100).contains(stream_no)
 }
 fn durable_sportsurge_query(url: &url::Url) -> bool {
     let query = url.query().unwrap_or_default();
@@ -224,7 +243,7 @@ fn durable_sportsurge_query(url: &url::Url) -> bool {
 pub fn persistable_locator(locator: &CandidateLocator) -> bool {
     match locator {
         CandidateLocator::CatalogStream{..}=>durable_catalog_stream(locator),
-        CandidateLocator::EventPage{event_url,server_url,..}=>crate::event_policy::valid_event_page_pair(event_url,server_url),
+        CandidateLocator::EventPage{event_url,server_url,game_id}=>crate::event_policy::valid_event_for_game(event_url,server_url,game_id),
         CandidateLocator::StreameastServer{..}=>streameast_server_url(locator).is_some(),
         CandidateLocator::Tvapp{event_url,..}=>public_https_url(event_url).is_some_and(|url|url.as_str()==event_url&&url.host_str()==Some("tvapp1.pk")&&url.query().is_none()&&url.fragment().is_none()&&cached_regex!(r"^/watch/[a-zA-Z0-9-]{1,120}$").unwrap().is_match(url.path())),
         CandidateLocator::SportsurgeV2{url:value,..}=>public_https_url(value).is_some_and(|url|url.as_str()==value&&url.port().is_none()&&(url.query().is_none()||durable_sportsurge_query(&url))&&url.fragment().is_none()&&!url.path().contains('%')&&!cached_regex!(r"(?i)\.(?:m3u8?|mpd|mp4|m4s|ts|aac|mp3|webm|key)(?:$|/)").unwrap().is_match(url.path())&&!cached_regex!(r"(?i)(?:^|/)(?:hls|dash|media|manifest|playlist|segments?|videoplayback)(?:[/.]|$)").unwrap().is_match(url.path())),
@@ -264,6 +283,8 @@ pub fn feed_date_eligible(kickoff: i64, now: i64) -> bool {
         .is_some_and(|(day, today)| (0..=1).contains(&(day - today)))
 }
 pub fn feed_eligible(game: &Game, now: i64) -> bool {
+    #[cfg(test)]
+    FEED_ELIGIBILITY_READS.set(FEED_ELIGIBILITY_READS.get() + 1);
     if game.final_observed_at.is_some() || game.lifecycle == GameLifecycle::Final {
         return false;
     }
@@ -304,7 +325,7 @@ pub fn feed_inventory_eligible(game: &Game, now: i64) -> bool {
                 .is_some_and(|date| feed_date_eligible(date, now))
 }
 pub fn detail_identity(observation: &Observation) -> String {
-    serde_json::to_string(&(
+    let mut fields = serde_json::to_value((
         &observation.source_id,
         &observation.url,
         observation.league,
@@ -318,7 +339,14 @@ pub fn detail_identity(observation: &Observation) -> String {
         },
         observation.parser_version,
     ))
-    .expect("typed detail identity")
+    .expect("typed detail identity");
+    if observation.sport.is_some() || observation.event_ref.is_some() {
+        fields
+            .as_array_mut()
+            .unwrap()
+            .extend([json!(observation.sport), json!(observation.event_ref)]);
+    }
+    fields.to_string()
 }
 pub fn detail_identity_matches(identity: Option<&str>, observation: &Observation) -> bool {
     let Some(identity) = identity else {
@@ -334,7 +362,7 @@ pub fn detail_identity_matches(identity: Option<&str>, observation: &Observation
     let Ok(mut fields) = serde_json::from_str::<Vec<Value>>(identity) else {
         return false;
     };
-    if fields.len() != 8 || !fields[6].is_string() {
+    if !matches!(fields.len(), 8 | 10) || !fields[6].is_string() {
         return false;
     }
     if fields[5].is_number() {
@@ -342,40 +370,123 @@ pub fn detail_identity_matches(identity: Option<&str>, observation: &Observation
     }
     serde_json::to_string(&fields).is_ok_and(|value| value == expected)
 }
-pub fn discovery_deadline(
+// Minutes before kickoff and the maximum wait until another attempt, in minutes.
+const PREGAME_RETRIES: [(i64, i64); 8] = [
+    (240, 15),
+    (120, 10),
+    (60, 5),
+    (30, 2),
+    (15, 1),
+    (5, 1),
+    (1, 1),
+    (0, 1),
+];
+
+pub(super) fn pregame_retry(remaining: i64) -> Option<(i64, i64)> {
+    PREGAME_RETRIES
+        .into_iter()
+        .find(|(lead, _)| remaining > lead * 60_000)
+        .map(|(lead, interval)| (lead * 60_000, interval * 60_000))
+}
+
+fn uncovered_discovery_delay(game: &Game, now: i64) -> i64 {
+    if game.lifecycle == GameLifecycle::Scheduled
+        && let Some(start) = game.kickoff()
+        && start - now > KICKOFF_WAKE_MS
+        && let Some((_, interval)) = pregame_retry(start - now)
+    {
+        return interval;
+    }
+    UNCOVERED_DISCOVERY_MS
+}
+fn active_discovery(game: &Game, now: i64) -> bool {
+    game.lifecycle == GameLifecycle::Live
+        || game.kickoff().is_some_and(|start| {
+            start - now <= KICKOFF_WAKE_MS
+                || feed_calendar_day(start)
+                    .zip(feed_calendar_day(now))
+                    .is_some_and(|(day, today)| day == today + 1)
+        })
+}
+#[derive(Default)]
+struct LeagueRefresh {
+    delay: Option<i64>,
+    wake: Option<i64>,
+}
+
+pub(super) struct DiscoverySchedule {
+    pub(super) now: i64,
+    leagues: std::collections::BTreeMap<League, LeagueRefresh>,
+}
+
+impl DiscoverySchedule {
+    pub(super) fn new(games: &[Game], now: i64, uncovered: &BTreeSet<String>) -> Self {
+        Self::with_coverage(games, now, |game| uncovered.contains(&game.id))
+    }
+    pub(super) fn with_coverage<'a>(
+        games: impl IntoIterator<Item = &'a Game>,
+        now: i64,
+        uncovered: impl Fn(&Game) -> bool,
+    ) -> Self {
+        let mut leagues = std::collections::BTreeMap::<League, LeagueRefresh>::new();
+        for game in games {
+            if !feed_eligible(game, now) {
+                continue;
+            }
+            let plan = leagues.entry(game.league).or_default();
+            if plan.delay != Some(UNCOVERED_DISCOVERY_MS) && uncovered(game) {
+                let delay = uncovered_discovery_delay(game, now);
+                plan.delay = Some(plan.delay.map_or(delay, |prior| prior.min(delay)));
+            }
+            if active_discovery(game, now) {
+                plan.delay.get_or_insert(ACTIVE_DISCOVERY_MS);
+            } else if let Some(start) = game.kickoff() {
+                let wake = start - KICKOFF_WAKE_MS;
+                plan.wake = Some(plan.wake.map_or(wake, |prior| prior.min(wake)));
+            }
+        }
+        Self { now, leagues }
+    }
+
+    pub(super) fn deadline<'a>(
+        &self,
+        at: i64,
+        observations: impl IntoIterator<Item = &'a Observation>,
+        leagues: &[League],
+    ) -> i64 {
+        let mut delay = IDLE_DISCOVERY_MS;
+        let mut wake = i64::MAX;
+        for plan in leagues.iter().filter_map(|league| self.leagues.get(league)) {
+            if let Some(limit) = plan.delay {
+                delay = delay.min(limit);
+            }
+            if let Some(next) = plan.wake {
+                wake = wake.min(next);
+            }
+        }
+        if delay > ACTIVE_DISCOVERY_MS
+            && observations.into_iter().any(|row| {
+                row.league.is_none_or(|league| leagues.contains(&league))
+                    && row
+                        .kickoff
+                        .is_none_or(|kickoff| feed_date_eligible(kickoff, self.now))
+            })
+        {
+            delay = ACTIVE_DISCOVERY_MS;
+        }
+        wake.min(at + delay)
+    }
+}
+
+pub fn discovery_deadline<'a>(
     at: i64,
-    observations: &[Observation],
+    observations: impl IntoIterator<Item = &'a Observation>,
     games: &[Game],
     leagues: &[League],
     now: i64,
+    uncovered: &BTreeSet<String>,
 ) -> i64 {
-    let active = observations.iter().any(|row| {
-        row.league.is_none_or(|league| leagues.contains(&league))
-            && row
-                .kickoff
-                .is_none_or(|kickoff| feed_date_eligible(kickoff, now))
-    });
-    let mut deadline = at
-        + if active {
-            ACTIVE_DISCOVERY_MS
-        } else {
-            IDLE_DISCOVERY_MS
-        };
-    for game in games {
-        if !leagues.contains(&game.league) || !feed_eligible(game, now) {
-            continue;
-        }
-        if game.lifecycle == GameLifecycle::Live
-            || game
-                .kickoff()
-                .is_some_and(|start| start - now <= KICKOFF_WAKE_MS)
-        {
-            deadline = deadline.min(at + ACTIVE_DISCOVERY_MS)
-        } else if let Some(start) = game.kickoff() {
-            deadline = deadline.min(start - KICKOFF_WAKE_MS)
-        }
-    }
-    deadline
+    DiscoverySchedule::new(games, now, uncovered).deadline(at, observations, leagues)
 }
 pub fn detail_polling(
     prior: Option<&DetailEvidence>,
@@ -411,6 +522,7 @@ pub fn detail_deadline(
     game: Option<&Game>,
     now: i64,
     published: bool,
+    uncovered: bool,
 ) -> i64 {
     let mut deadline = at
         + if polling.unchanged_checks >= 3 {
@@ -419,18 +531,17 @@ pub fn detail_deadline(
             ACTIVE_DISCOVERY_MS
         };
     if let Some(game) = game {
+        if uncovered && feed_eligible(game, now) {
+            deadline = deadline.min(at + uncovered_discovery_delay(game, now));
+        }
         if published && (feed_eligible(game, now) || combat_listing_feed_eligible(game, now)) {
             return deadline.min(at + ACTIVE_DISCOVERY_MS);
         }
         if feed_eligible(game, now) {
-            if game.lifecycle == GameLifecycle::Live
-                || game
-                    .kickoff()
-                    .is_some_and(|start| start - now <= KICKOFF_WAKE_MS)
-            {
-                deadline = deadline.min(at + ACTIVE_DISCOVERY_MS)
+            if active_discovery(game, now) {
+                deadline = deadline.min(at + ACTIVE_DISCOVERY_MS);
             } else if let Some(start) = game.kickoff() {
-                deadline = deadline.min(start - KICKOFF_WAKE_MS)
+                deadline = deadline.min(start - KICKOFF_WAKE_MS);
             }
         }
     }
@@ -447,6 +558,7 @@ pub fn source_failure(message: &str) -> SourceFailure {
     else if cached_regex!(r"(?i)timeout|timed out").unwrap().is_match(message){SourceFailure::TimedOut}
     else if cached_regex!(r"(?i)fetch failed|network").unwrap().is_match(message)||matches!(message,"source-page-closed"|"source-page-window-closed"){SourceFailure::NetworkUnavailable}
     else if matches!(message,"unsupported-discovery-address"|"source-page-unsupported-address"){SourceFailure::UnsupportedAddress}
+    else if message=="source-moved"{SourceFailure::SourceMoved}
     else if matches!(message,"response-too-large"|"source-page-response-too-large"){SourceFailure::ResponseTooLarge}
     else if cached_regex!(r"^(?:empty-response|redirect-without-location|redirect-limit|source-page-(?:page-changed|changed|invalid-response))$").unwrap().is_match(message){SourceFailure::InvalidResponse}
     else{SourceFailure::UpstreamError}
@@ -465,7 +577,7 @@ pub fn reconcile_session(session: &Session, game: Option<&Game>, now: i64) -> Se
     }
     let deadline = game
         .and_then(|game| game.grace_ends_at)
-        .or_else(|| match session.phase {
+        .or(match session.phase {
             SessionPhase::Draining { grace_ends_at } => Some(grace_ends_at),
             _ => None,
         });
@@ -633,6 +745,7 @@ pub fn browser_event_deadline(
     detail: Option<&DetailEvidence>,
     game: Option<&Game>,
     now: i64,
+    uncovered: bool,
 ) -> i64 {
     let Some(detail) = detail else { return now };
     match &detail.polling {
@@ -647,6 +760,7 @@ pub fn browser_event_deadline(
                     .as_ref()
                     .and_then(|success| success.publication.as_ref())
                     .is_some_and(|publication| !publication.players.is_empty()),
+            uncovered,
         ),
         None => detail.next_eligible_at,
     }
@@ -831,14 +945,16 @@ pub fn external_domain_call(operation: &str, input: Value) -> Result<Value, Stri
             &get(&input, "polling")?,
             optional::<Game>(&input, "game")?.as_ref(),
             at()?,
-            get(&input, "published")?
+            get(&input, "published")?,
+            optional::<bool>(&input, "uncovered")?.unwrap_or(false)
         )),
         "discovery-deadline" => json!(discovery_deadline(
             get(&input, "at")?,
             &get::<Vec<Observation>>(&input, "observations")?,
             &get::<Vec<Game>>(&input, "games")?,
             &get::<Vec<League>>(&input, "leagues")?,
-            at()?
+            at()?,
+            &optional::<BTreeSet<String>>(&input, "uncovered")?.unwrap_or_default()
         )),
         "polling" => json!(detail_polling(
             optional::<DetailEvidence>(&input, "prior")?.as_ref(),
@@ -888,7 +1004,8 @@ pub fn external_domain_call(operation: &str, input: Value) -> Result<Value, Stri
         "browser-deadline" => json!(browser_event_deadline(
             optional::<DetailEvidence>(&input, "detail")?.as_ref(),
             optional::<Game>(&input, "game")?.as_ref(),
-            at()?
+            at()?,
+            optional::<bool>(&input, "uncovered")?.unwrap_or(false)
         )),
         "live-channel" => {
             let observation = get(&input, "observation")?;
@@ -953,6 +1070,64 @@ pub fn domain_call(operation: &str, input: Value) -> Result<Value, String> {
             .ok_or_else(|| format!("{operation}: invalid string"))
     };
     let output = match operation {
+        "swacProgramUrl" => {
+            let id = string(0)?;
+            let url = crate::http::swac_program_url(&id);
+            if crate::http::swac_program_id(&url).as_deref() != Some(&id) {
+                return Err("Unsupported SWAC event".into());
+            }
+            json!(url)
+        }
+        "swacApiUrl" => json!(
+            crate::http::swac_api_url(&string(0)?, &string(1)?).ok_or("Unsupported SWAC event")?
+        ),
+        "swacEvent" => json!(crate::swac::event(&string(0)?)),
+        "swacMedia" => json!(crate::swac::media(&string(0)?, at(1)?, &string(2)?)?),
+        "validSwacResource" => json!(crate::swac::permitted(
+            &string(0)?,
+            &string(1)?,
+            &string(2)?,
+            &string(3)?
+        )),
+        "tvappIdentity" => json!(crate::resolver::tvapp_identity(arg(0))),
+        "piratecatDates" => json!(crate::listing_json::piratecat_source_dates(at(0)?)),
+        "catalogParticipants" => {
+            let structured: Option<[String; 2]> =
+                serde_json::from_value(arg(1)).map_err(|e| e.to_string())?;
+            json!(crate::listing_json::catalog_participants(
+                &string(0)?,
+                structured
+            ))
+        }
+        "eventIdentity" => {
+            let game: Game = serde_json::from_value(arg(0)).map_err(|e| e.to_string())?;
+            json!(crate::identity::EventIdentity::from_game(&game))
+        }
+        "compareEvidence" => {
+            let expected: crate::identity::Publication =
+                serde_json::from_value(arg(0)).map_err(|e| e.to_string())?;
+            let publication: crate::identity::Publication =
+                serde_json::from_value(arg(1)).map_err(|e| e.to_string())?;
+            json!(crate::identity::compare_evidence(&expected, &publication))
+        }
+        "comparePublication" => {
+            let expected: crate::identity::EventIdentity =
+                serde_json::from_value(arg(0)).map_err(|e| e.to_string())?;
+            let publication: crate::identity::Publication =
+                serde_json::from_value(arg(1)).map_err(|e| e.to_string())?;
+            json!(crate::identity::compare_publication(
+                &expected,
+                &publication
+            ))
+        }
+        "compareLegacyMatchup" => {
+            let expected: crate::types::ExpectedMatchup =
+                serde_json::from_value(arg(0)).map_err(|e| e.to_string())?;
+            json!(crate::identity::compare_legacy_matchup(
+                &expected,
+                &string(1)?
+            ))
+        }
         "normalizedName" => json!(normalized_name(&string(0)?)),
         "feedCalendarDay" => json!(
             arg(0)
@@ -1010,7 +1185,10 @@ pub fn domain_call(operation: &str, input: Value) -> Result<Value, String> {
                 .map_err(|error| error.to_string())?,
             &serde_json::from_value::<Vec<Game>>(arg(2)).map_err(|error| error.to_string())?,
             &serde_json::from_value::<Vec<League>>(arg(3)).map_err(|error| error.to_string())?,
-            arg(4).as_i64().unwrap_or(at(0)?)
+            arg(4).as_i64().unwrap_or(at(0)?),
+            &serde_json::from_value::<Option<BTreeSet<String>>>(arg(5))
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default()
         )),
         "detailPolling" => {
             let prior: Option<DetailEvidence> =
@@ -1208,6 +1386,16 @@ pub fn domain_call(operation: &str, input: Value) -> Result<Value, String> {
         }
         "sourceCoverage" => json!(source_coverage(&string(0)?)),
         "listingEventEvidence" => json!(listing_event_evidence(&string(0)?)),
+        "validEventPagePair" => json!(crate::event_policy::valid_event_for_game(
+            &string(0)?,
+            &string(1)?,
+            arg(2).as_str().unwrap_or_default()
+        )),
+        "eventPlaybackRoute" => json!(crate::event_policy::event_playback_route(
+            &string(0)?,
+            &string(1)?,
+            &string(2)?
+        )),
         "wrestlingPromotion" => json!(wrestling_promotion(&string(0)?)),
         "wrestlingShowKey" => {
             let league: League =
@@ -1231,7 +1419,8 @@ pub fn domain_call(operation: &str, input: Value) -> Result<Value, String> {
             json!(browser_event_deadline(
                 detail.as_ref(),
                 game.as_ref(),
-                at(2)?
+                at(2)?,
+                arg(3).as_bool().unwrap_or(false)
             ))
         }
         "browserEvidenceFresh" => {
@@ -1284,6 +1473,33 @@ pub fn domain_call(operation: &str, input: Value) -> Result<Value, String> {
                 serde_json::from_value(arg(0)).map_err(|error| error.to_string())?;
             json!(playback_resolution(&locator))
         }
+        "catalogPlaybackUrl" => json!(
+            serde_json::from_value::<CandidateLocator>(arg(0))
+                .ok()
+                .as_ref()
+                .and_then(crate::playback_catalog::catalog_url)
+        ),
+        "validStreamTarget" => {
+            let reference = crate::listing_json::StreamRef {
+                source: string(1)?,
+                id: string(2)?,
+            };
+            let number = arg(3)
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            json!(crate::resolver::valid_stream_route(
+                &string(0)?,
+                &reference,
+                number,
+                &string(4)?
+            ))
+        }
+        "validLiveRelay" => json!(crate::playback_catalog::valid_relay(
+            &string(0)?,
+            &string(1)?,
+            at(2)?
+        )),
         "durableCatalogStream" => {
             let locator: CandidateLocator =
                 serde_json::from_value(arg(0)).map_err(|error| error.to_string())?;
@@ -1317,7 +1533,7 @@ mod tests {
 
     #[test]
     fn distinct_provider_identities_do_not_compile_dynamic_player_routes() {
-        let locator = json!({"provider":"event-page","gameId":"10001","eventUrl":"https://vipbox.fm/onair/ncaaf/montana-state-vs-idaho","serverUrl":"https://vipbox.fm/live/ncaaf/montana-state-vs-idaho-2","extra":"one"});
+        let locator = json!({"provider":"event-page","gameId":"10001","eventUrl":"https://vipbox.ga/onair/ncaaf/montana-state-vs-idaho","serverUrl":"https://vipbox.ga/live/ncaaf/montana-state-vs-idaho-2","extra":"one"});
         assert!(crate::event_policy::valid_event_page_pair(
             locator["eventUrl"].as_str().unwrap(),
             locator["serverUrl"].as_str().unwrap(),
@@ -1326,7 +1542,7 @@ mod tests {
         for _ in 0..16 {
             assert_eq!(
                 provider_probe_identity_wire(&locator),
-                r#"{"provider":"event-page","gameId":"10001","eventUrl":"https://vipbox.fm/onair/ncaaf/montana-state-vs-idaho","serverUrl":"https://vipbox.fm/live/ncaaf/montana-state-vs-idaho-2","extra":"one"}"#
+                r#"{"provider":"event-page","gameId":"10001","eventUrl":"https://vipbox.ga/onair/ncaaf/montana-state-vs-idaho","serverUrl":"https://vipbox.ga/live/ncaaf/montana-state-vs-idaho-2","extra":"one"}"#
             );
         }
         assert_eq!(crate::event_policy::UNCACHED_PATTERN_COMPILES.get(), 0);

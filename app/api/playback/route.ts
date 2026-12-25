@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   const parsed = CommandSchema.safeParse(input);
   if (!parsed.success || parsed.data.kind !== 'open') return Response.json({ error: 'Invalid playback request.' }, { status: 400 });
   const result = await resolvePlayback(parsed.data.gameId, parsed.data.manual, parsed.data.requestId, parsed.data.initialCandidateId);
-  if ('error' in result) return Response.json({ error: result.error }, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
+  if ('error' in result) return Response.json({ error: result.error,disposition:result.disposition }, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
   return Response.json(result.value, { headers: { 'Cache-Control': 'no-store' } });
 }
 
@@ -28,9 +28,8 @@ export async function PATCH(request: Request) {
     return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
   }
   if (!parsed.success || parsed.data.kind !== 'session') return Response.json({ error: 'Invalid playback request.' }, { status: 400 });
-  const body = parsed.data;
-  const result = await updatePlayback(body.sessionId, body.generation, body.candidateId, body.failure, body.retry);
-  if ('error' in result) return Response.json({ error: result.error, retryAfter: result.retryAfter, code: result.code }, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
+  const result = await updatePlayback(parsed.data);
+  if ('error' in result) return Response.json({ error: result.error, retryAfter: result.retryAfter, code: result.code,disposition:result.disposition }, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
   return Response.json(result.value, { headers: { 'Cache-Control': 'no-store' } });
 }
 

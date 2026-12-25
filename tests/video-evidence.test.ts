@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { observeVideoEvidence, type EvidenceClock, type EvidenceVideo } from '../lib/playback/video-evidence.ts';
 import type { AdvancingVideo } from '../lib/playback/advancing-video.ts';
 
-function fixture(frameCallbacks = true, sampleIntervalMs: 0 | 1000 = 1000) {
+function fixture(frameCallbacks = true, sampleIntervalMs: 0 | 1000 = 1000, confirmRecovery = false) {
   let now = 0;
   let nextId = 0;
   let frames = 1;
@@ -45,7 +45,7 @@ function fixture(frameCallbacks = true, sampleIntervalMs: 0 | 1000 = 1000) {
       if (!frozen && !video.paused && !video.seeking) present();
     }
   };
-  const observer = observeVideoEvidence({ video, clock, sourceStartedAt: 0, sampleIntervalMs,
+  const observer = observeVideoEvidence({ video, clock, sourceStartedAt: 0, sampleIntervalMs, confirmRecovery,
     canSample: () => eligible,
     onProof: evidence => { proofs.push({ at: now, evidence }); },
   });
@@ -60,7 +60,9 @@ function fixture(frameCallbacks = true, sampleIntervalMs: 0 | 1000 = 1000) {
   };
 }
 
-test('presented-frame evidence keeps the two-second proof and sixty-second renewal with bounded callbacks', () => {
+const viewerRenewal = 30 * 60_000 - 10_000;
+
+test('playing video renews from a fresh two-second window just before the background check is due', () => {
   const room = fixture();
   room.advance(1980);
   assert.equal(room.proofs.length, 0);
@@ -69,14 +71,26 @@ test('presented-frame evidence keeps the two-second proof and sixty-second renew
   assert.equal(room.proofs[0].at, 2000);
   assert.equal(room.proofs[0].evidence.observedMs, 2000);
   assert.equal(room.proofs[0].evidence.startupMs, 2000);
-  room.advance(59_980);
+  room.advance(viewerRenewal - 20);
   assert.equal(room.proofs.length, 1);
   room.advance(20);
   assert.equal(room.proofs.length, 2);
-  assert.equal(room.proofs[1].at, 62_000);
+  assert.equal(room.proofs[1].at, viewerRenewal + 2000);
   assert.equal(room.proofs[1].evidence.observedMs, 2000);
   assert.equal(room.proofs[1].evidence.startupMs, 2000);
   assert.ok(room.counts().callbacks <= 7, `too many evidence callbacks: ${room.counts().callbacks}`);
+  room.observer.stop();
+});
+
+test('a recovered player confirms stability once before resuming half-hour renewals', () => {
+  const room = fixture(true, 1000, true);
+  room.advance(62_000);
+  assert.equal(room.proofs.length, 1);
+  room.advance(2000);
+  assert.deepEqual(room.proofs.map(row => row.at), [2000, 64_000]);
+  assert.equal(room.proofs[1].evidence.observedMs, 2000);
+  room.advance(viewerRenewal);
+  assert.deepEqual(room.proofs.map(row => row.at), [2000, 64_000, 64_000 + viewerRenewal]);
   room.observer.stop();
 });
 
@@ -89,6 +103,8 @@ test('verification checks every presented frame until its two-second proof', () 
   assert.equal(room.proofs.length, 1);
   assert.equal(room.proofs[0].at, 2000);
   assert.equal(room.counts().callbacks, 101);
+  room.advance(5000);
+  assert.equal(room.counts().callbacks, 101, 'verification stops sampling once it has proof');
   room.observer.stop();
 });
 
@@ -142,7 +158,7 @@ test('frozen frames, seeks, lost eligibility and a sleep longer than six seconds
   const room = fixture();
   room.advance(2000);
   room.freeze(true);
-  room.advance(70_000);
+  room.advance(viewerRenewal + 10_000);
   assert.equal(room.proofs.length, 1);
   room.freeze(false); room.present(); room.advance(1980);
   assert.equal(room.proofs.length, 1);
@@ -163,7 +179,7 @@ test('playback-quality fallback proves advancing video without subscribing to ev
   const room = fixture(false);
   room.advance(2000);
   assert.equal(room.proofs.length, 1);
-  room.advance(60_000);
+  room.advance(viewerRenewal);
   assert.equal(room.proofs.length, 2);
   assert.ok(room.counts().qualityReads <= 7);
   room.observer.stop();

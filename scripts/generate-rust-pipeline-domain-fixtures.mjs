@@ -124,7 +124,6 @@ const locators=[
  {provider:'sportsurge-v2',eventId:'nfl:1',providerId:'a',url:'https://example.test:8443/watch'},
  {provider:'sportsurge-v2',eventId:'nfl:1',providerId:'a',url:'https://127.0.0.1/watch'},
  {provider:'tvapp',gameId:'100',eventUrl:'https://tvapp1.pk/watch/away-home',source:'alpha',sourceId:'123',streamNo:1,kickoff:now,title:'Away at Home',teams:['Away','Home']},
- {provider:'catalog-stream',gameId:'100',source:'streamed',eventUrl:'https://streamed.st/watch/away-home',eventId:'away-home',sourceName:'alpha',sourceId:'123',streamNo:1,kickoff:now,title:'Away at Home',teams:['Away','Home']},
  {provider:'catalog-stream',gameId:'100',source:'livesportpro',eventUrl:'https://api.kultsport.com/api/matches/all#away-home',eventId:'away-home',sourceName:'ppv:s',sourceId:'wwe/2026-10-18',streamNo:101,kickoff:now,title:'WWE Raw',teams:null},
  {provider:'streameast-server',gameId:'100',sourceEventId:'nfl:1',eventUrl:'https://v2.streameast.ga/nfl/away-home/',serverId:'1'},
 ];

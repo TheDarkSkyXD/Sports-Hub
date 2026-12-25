@@ -15,8 +15,9 @@ async function withArtifact(run:(directory:string)=>Promise<void>) {
   const directory=await mkdtemp(path.join(tmpdir(),'sports-hub-native-artifact-'));
   try {
     for(const relative of ['native/collector/src','native/collector/Cargo.toml','native/collector/Cargo.lock',
-      'native/collector/build.rs','scripts/build-rust-collector.mjs','lib/football/source-registry.json',
-      'lib/football/domain/college-teams.generated.ts','lib/football/domain/college-teams.coverage.json'])
+      'native/collector/build.rs','scripts/build-rust-collector.mjs','lib/football/source-registry.json','lib/playback/verification-policy.json',
+      'lib/football/domain/college-teams.generated.json','lib/football/domain/college-teams.coverage.json',
+      'lib/football/domain/pro-teams.generated.json'])
       await cp(path.join(root,relative),path.join(directory,relative),{recursive:true});
     const artifact=await activeCollectorAddon(root);
     const stage=path.join(directory,'.desktop-runtime/rust-collector-addon');
@@ -54,9 +55,10 @@ test('an unchanged Rust collector starts with neither Cargo nor rustc on PATH',a
   });
 });
 
-test('changed collector inputs cannot silently reuse a compiled addon',async()=>{
+for(const relative of ['native/collector/src/lib.rs','lib/playback/verification-policy.json'])
+test(`a change in ${relative} requires a new native artifact`,async()=>{
   await withArtifact(async directory=>{
-    const input=path.join(directory,'native/collector/src/lib.rs');
+    const input=path.join(directory,relative);
     await writeFile(input,`${await readFile(input,'utf8')}\n`);
     const actual=node(directory,`
       import assert from 'node:assert/strict';
@@ -65,6 +67,31 @@ test('changed collector inputs cannot silently reuse a compiled addon',async()=>
       console.log('rebuild-required');
     `);
     assert.equal(actual,'rebuild-required');
+  });
+});
+
+test('a changed professional team catalog requires a new native artifact',async()=>{
+  await withArtifact(async directory=>{
+    const input=path.join(directory,'lib/football/domain/pro-teams.generated.json');
+    const current=await readFile(input,'utf8');
+    await writeFile(input,`${current}\n`);
+    const actual=node(directory,`
+      import {ensureCollectorAddon} from ${JSON.stringify(helper)};
+      try {
+        await ensureCollectorAddon(${JSON.stringify(directory)});
+        console.log('stale-catalog-reused');
+      } catch(error) {
+        if(error.code!=='ENOENT')throw error;
+        console.log('rebuild-required');
+      }
+    `);
+    assert.equal(actual,'rebuild-required');
+    await writeFile(input,current);
+    assert.equal(node(directory,`
+      import {ensureCollectorAddon} from ${JSON.stringify(helper)};
+      const active=await ensureCollectorAddon(${JSON.stringify(directory)});
+      console.log(active.filename);
+    `),(await activeCollectorAddon(root)).filename);
   });
 });
 

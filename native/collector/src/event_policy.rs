@@ -65,40 +65,61 @@ fn slug_pair(value: &str) -> Option<[String; 2]> {
     Some(pair)
 }
 
-fn sportsfeed_pair(event_url: &str, server_url: &str) -> bool {
-    let (Some(event), Some(server)) = (open_url(event_url), open_url(server_url)) else {
-        return false;
-    };
-    if event.host_str() != Some("sportsfeed24.st")
-        || event.query().is_some()
-        || event.fragment().is_some()
-        || event_url.len() > 2000
-        || server.fragment().is_some()
-        || server_url.len() > 2048
-    {
-        return false;
+pub(crate) fn sportsfeed_teams(event_url: &str) -> Option<[String; 2]> {
+    if event_url.len() > 2000 {
+        return None;
     }
-    let Some(fixture) = event.path().strip_prefix("/fixture/") else {
+    let fixture = event_url.strip_prefix("https://sportsfeed24.st/fixture/")?;
+    let (home, away) = fixture.split_once("-vs-")?;
+    if away.contains("-vs-") {
+        return None;
+    }
+    let team = |name: &str| {
+        let encoded = format!("name={name}");
+        let (_, decoded) = url::form_urlencoded::parse(encoded.as_bytes()).next()?;
+        (decoded.chars().any(char::is_alphanumeric)
+            && decoded
+                .chars()
+                .all(|c| c.is_alphanumeric() || " -_.!'~()&".contains(c))
+            && crate::listing_json::component(&decoded) == name)
+            .then(|| decoded.into_owned())
+    };
+    Some([team(home)?, team(away)?])
+}
+
+fn published_day(day: &str, format: &str, kickoff: Option<i64>) -> bool {
+    if let Some(kickoff) = kickoff {
+        let Some(at) = chrono::DateTime::from_timestamp_millis(kickoff) else {
+            return false;
+        };
+        return day == at.format(format).to_string()
+            || day
+                == at
+                    .with_timezone(&chrono_tz::America::New_York)
+                    .format(format)
+                    .to_string();
+    }
+    if format == "%m%d" {
+        chrono::NaiveDate::parse_from_str(&format!("2000{day}"), "%Y%m%d").is_ok()
+    } else {
+        chrono::NaiveDate::parse_from_str(day, format).is_ok()
+    }
+}
+
+pub(crate) fn sportsfeed_pair(
+    event_url: &str,
+    server_url: &str,
+    game_id: &str,
+    game: Option<&crate::listing_json::SportsfeedGame>,
+) -> bool {
+    let (Some(names), Some(server)) = (sportsfeed_teams(event_url), open_url(server_url)) else {
         return false;
     };
-    let names = fixture.split("-vs-").collect::<Vec<_>>();
-    if names.len() != 2 {
+    if server.fragment().is_some() || server_url.len() > 2048 {
         return false;
     }
     let mut teams = Vec::new();
-    for name in names {
-        let encoded = format!("name={name}");
-        let Some((_, decoded)) = url::form_urlencoded::parse(encoded.as_bytes()).next() else {
-            return false;
-        };
-        if decoded.is_empty()
-            || crate::listing_json::component(&decoded) != name
-            || !decoded
-                .chars()
-                .all(|c| c.is_alphanumeric() || " -_.!'~()&".contains(c))
-        {
-            return false;
-        }
+    for decoded in names {
         let slug = decoded
             .to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
@@ -117,11 +138,11 @@ fn sportsfeed_pair(event_url: &str, server_url: &str) -> bool {
                 .query()
                 .is_some_and(|query| matches_fixed!(r"^[1-9][0-9]{0,12}$", query));
     }
-    if matches!(host, "trend48.st" | "embed.st") {
+    if matches!(host, "trend8.st" | "embed.st") {
         if server.query().is_some() {
             return false;
         }
-        let pattern = if host == "trend48.st" {
+        let pattern = if host == "trend8.st" {
             cached_regex!(r"^/event/ppv-([a-z0-9-]+-vs-[a-z0-9-]+)$").unwrap()
         } else {
             cached_regex!(r"^/embed/admin/ppv-([a-z0-9-]+-vs-[a-z0-9-]+)/[1-9][0-9]{0,2}$").unwrap()
@@ -131,7 +152,76 @@ fn sportsfeed_pair(event_url: &str, server_url: &str) -> bool {
         };
         return published_matchup(&teams, &found[1]);
     }
+    if host == "kingdome.cx" {
+        return server.query().is_none()
+            && matches_fixed!(r"^/new-stream-embed/web[1-9][0-9]{0,4}$", server.path())
+            && game.is_none_or(|game| game.website_link.as_deref() == Some(server_url));
+    }
+    teams.sort();
     published_provider_pair(&teams, &server)
+        || matchup_player(
+            &teams,
+            &server,
+            game_id,
+            game.and_then(|g| crate::listing_json::sportsfeed_kickoff(&g.match_date)),
+        )
+}
+
+fn matchup_player(teams: &[String], server: &Url, game_id: &str, kickoff: Option<i64>) -> bool {
+    let host = server.host_str().unwrap_or_default();
+    if host == "hadcrak.cfd" {
+        let Some(slug) = server
+            .query()
+            .and_then(|query| query.strip_prefix("match="))
+        else {
+            return false;
+        };
+        return server.path() == "/" && slug_pair(slug).is_some_and(|pair| pair == teams);
+    }
+    if server.query().is_some() {
+        return false;
+    }
+    let path = server.path();
+    let (pattern, format) = match host {
+        "sportsguru.st" => {
+            let Some(id) = path.strip_prefix("/watch/espn-") else {
+                return false;
+            };
+            return matches_fixed!(r"^[1-9][0-9]{4,11}$", id)
+                && matches_fixed!(r"^(?:(?:nba|wnba|nhl|mlb|ncaaf)-)?[0-9]+$", game_id)
+                && game_id.rsplit('-').next() == Some(id);
+        }
+        "live3.totalsportek10.com" => (
+            cached_regex!(r"^/(?P<teams>[a-zA-Z0-9-]+)/[1-9][0-9]{0,11}$"),
+            "",
+        ),
+        "aurasportshd.org" => (cached_regex!(r"^/(?P<teams>[a-z0-9-]+)/$"), ""),
+        "ftrend.st" => (
+            cached_regex!(r"^/event/m-(?P<teams>[a-z0-9-]+)-(?P<day>[0-9]{4})t$"),
+            "%m%d",
+        ),
+        "mackwatch.lol" => (
+            cached_regex!(r"^/(?P<day>[0-9]{4}/[0-9]{2}/[0-9]{2})/(?P<teams>[a-z0-9-]+)/$"),
+            "%Y/%m/%d",
+        ),
+        "primenetwork.cyou" | "watchnova.lol" => (
+            cached_regex!(
+                r"^/(?P<teams>[a-z0-9-]+)-live-stream-(?P<day>[0-9]{4}-[0-9]{2}-[0-9]{2})/$"
+            ),
+            "%Y-%m-%d",
+        ),
+        _ => return false,
+    };
+    let Some(found) = pattern.unwrap().captures(path) else {
+        return false;
+    };
+    if found
+        .name("day")
+        .is_some_and(|day| !published_day(day.as_str(), format, kickoff))
+    {
+        return false;
+    }
+    slug_pair(&found["teams"].to_ascii_lowercase()).is_some_and(|pair| pair == teams)
 }
 
 fn sportsurge_player_paths() -> &'static HashMap<&'static str, Regex> {
@@ -145,6 +235,8 @@ fn sportsurge_player_paths() -> &'static HashMap<&'static str, Regex> {
             ("sportsworld.best", r"^/\d{4}/\d{2}/\d{2}/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)/$"),
             ("sportzworld.ru", r"^/\d{4}/\d{2}/\d{2}/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)/$"),
             ("ripplestream.cyou", r"^/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)/$"),
+            ("ripplestream.lol", r"^/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)/$"),
+            ("sportylive.org", r"^/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)/$"),
             ("footyicon.online", r"^/\d{4}/\d{2}/\d{2}/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)-live-stream-\d{4}-\d{2}-\d{2}/$"),
             ("opturspapa.xyz", r"^/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)$"),
             ("hadcrak.cyou", r"^/(?P<matchup>[a-z0-9-]+-vs-[a-z0-9-]+)-live-stream-\d{4}-\d{2}-\d{2}/$"),
@@ -161,18 +253,10 @@ fn sportsurge_player_paths() -> &'static HashMap<&'static str, Regex> {
         ].into_iter().map(|(host,pattern)|(host,compile_pattern(pattern).expect("fixed published provider route"))).collect())
 }
 
-fn sportsurge_published_pair(event: &Url, server: &Url) -> bool {
+fn sportsurge_teams(event: &Url) -> Option<[String; 2]> {
     let event_path = cached_regex!(r"^/([A-Za-z0-9-]+)/[1-9][0-9]{0,11}$").unwrap();
-    let Some(event_slug) = event_path
-        .captures(event.path())
-        .map(|found| found[1].to_lowercase())
-    else {
-        return false;
-    };
-    let Some(event_teams) = slug_pair(&event_slug) else {
-        return false;
-    };
-    published_provider_pair(&event_teams, server)
+    let found = event_path.captures(event.path())?;
+    slug_pair(&found[1].to_ascii_lowercase())
 }
 
 fn published_provider_pair(event_teams: &[String], server: &Url) -> bool {
@@ -215,7 +299,7 @@ fn published_provider_pair(event_teams: &[String], server: &Url) -> bool {
 }
 
 fn published_matchup(event_teams: &[String], matchup: &str) -> bool {
-    let Some(server_teams) = slug_pair(&matchup) else {
+    let Some(server_teams) = slug_pair(matchup) else {
         return false;
     };
     let contains = |side: &str, team: &str| format!("-{side}-").contains(&format!("-{team}-"));
@@ -224,22 +308,74 @@ fn published_matchup(event_teams: &[String], matchup: &str) -> bool {
             && contains(&server_teams[1], &event_teams[0])
 }
 
-fn published_pair(event_url: &str, server_url: &str) -> Option<bool> {
+pub(crate) fn iohit_event_path(path: &str) -> bool {
+    matches_fixed!(
+        r"^/[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{4}-[0-9]{2}-[0-9]{2}/$",
+        path
+    )
+}
+
+fn published_pair(
+    event_url: &str,
+    server_url: &str,
+    game_id: &str,
+    kickoff: Option<i64>,
+) -> Option<bool> {
     let (Some(event), Some(server)) = (open_url(event_url), open_url(server_url)) else {
         return None;
     };
     let host = event.host_str()?;
+    if host == "iohit.st" && iohit_event_path(event.path()) {
+        return Some(
+            server.host_str() == Some(host)
+                && event.query().is_none()
+                && event.fragment().is_none()
+                && server.query().is_none()
+                && server.fragment().is_none()
+                && server.path().strip_prefix("/embed") == Some(event.path()),
+        );
+    }
+    if matches!(host, "sportsurgez.st" | "nbabite.vg") {
+        if event.query().is_some() || event.fragment().is_some() || server.fragment().is_some() {
+            return Some(false);
+        }
+        if matches!(
+            server.host_str(),
+            Some(
+                "live3.totalsportek10.com"
+                    | "live5.totalsportek10.com"
+                    | "live6.totalsportek10.com"
+            )
+        ) {
+            return Some(
+                server.query().is_none()
+                    && event.path() == server.path()
+                    && matches_fixed!(r"^/[A-Za-z0-9-]+/[1-9][0-9]{0,11}$", event.path()),
+            );
+        }
+        let Some(teams) = sportsurge_teams(&event) else {
+            return Some(false);
+        };
+        return Some(match server.host_str() {
+            Some("ripplestream.lol" | "sportylive.org" | "sports247.ru" | "bizzstreamz.online") => {
+                published_provider_pair(&teams, &server)
+            }
+            _ => matchup_player(&teams, &server, game_id, kickoff),
+        });
+    }
     if !matches!(
         host,
         "iohit.st"
-            | "trend48.st"
+            | "trend8.st"
             | "foxiy.st"
             | "buffstreams.ch"
             | "sportsurgei.is"
+            | "www.sportsurge.casa"
             | "nbabitez.com"
             | "dudestream1.com"
-            | "mlbbite.org"
+            | "methstreams.ch"
             | "ihdstreams.top"
+            | "ccrackstreams.top"
     ) {
         return None;
     }
@@ -252,7 +388,8 @@ fn published_pair(event_url: &str, server_url: &str) -> Option<bool> {
         return Some(false);
     }
     let server_host = server.host_str()?;
-    if host == "sportsurgei.is" && server_host == "live3.totalsportek.vg" {
+    let totalsportek_today = matches_fixed!(r"^live[2-6]?\.totalsportek\.today$", server_host);
+    if (host, server_host) == ("sportsurgei.is", "live3.totalsportek.vg") {
         return Some(
             server.query().is_none()
                 && server.fragment().is_none()
@@ -265,15 +402,19 @@ fn published_pair(event_url: &str, server_url: &str) -> Option<bool> {
             server_host,
             "live.totalsportek.vg" | "live4.totalsportek.vg"
         )
+        || host == "www.sportsurge.casa" && !totalsportek_today
     {
-        return Some(sportsurge_published_pair(&event, &server));
+        return Some(
+            sportsurge_teams(&event).is_some_and(|teams| published_provider_pair(&teams, &server)),
+        );
     }
     if server.query().is_some() {
         return Some(false);
     }
-    if host == "ihdstreams.top" {
+    if matches!(host, "ihdstreams.top" | "ccrackstreams.top") {
         return Some(
-            matches_fixed!(r"^/watch/[a-z0-9]+(?:-[a-z0-9]+)*$", event.path())
+            server.fragment().is_none()
+                && matches_fixed!(r"^/watch/[a-z0-9]+(?:-[a-z0-9]+)*$", event.path())
                 && server_host == host
                 && matches_fixed!(
                     r"^/embed/(?:nba|nfl|nhl|mlb|cfb|wnba|ufc|boxing|wwe|f1)/ch[1-9][0-9]{0,2}\.php$",
@@ -281,15 +422,18 @@ fn published_pair(event_url: &str, server_url: &str) -> Option<bool> {
                 ),
         );
     }
-    if host == "trend48.st" && server_host == "trendy48.site" {
+    if host == "trend8.st" && server_host == "trendy48.site" {
         return Some(
             matches_fixed!(
                 r"^/event/m-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{4}$",
                 event.path(),
-            ) && matches_fixed!(r"^/embed/[a-z0-9]{1,64}-[1-9][0-9]{0,11}$", server.path()),
+            ) && matches_fixed!(
+                r"^/embed/[a-z0-9]{1,64}-(?:[1-9][0-9]{0,11}|[a-z]{2,3})$",
+                server.path()
+            ),
         );
     }
-    if host == "trend48.st" && server_host == "embed.st" {
+    if host == "trend8.st" && server_host == "embed.st" {
         let Some(slug) = cached_regex!(r"^/event/(ppv-[a-z0-9]+(?:-[a-z0-9]+)*)$")
             .unwrap()
             .captures(event.path())
@@ -304,52 +448,53 @@ fn published_pair(event_url: &str, server_url: &str) -> Option<bool> {
                 .is_some_and(|player| &player[1] == slug.as_str()),
         );
     }
-    if matches!(host, "sportsurgei.is" | "nbabitez.com")
+    if host == "sportsurgei.is"
         && matches!(
             server_host,
             "live.totalsportek.vg" | "live4.totalsportek.vg"
         )
+        || matches!(host, "www.sportsurge.casa" | "nbabitez.com") && totalsportek_today
     {
         return Some(
-            event.path() == server.path()
+            server.fragment().is_none()
+                && event.path() == server.path()
                 && matches_fixed!(r"^/[A-Za-z0-9-]+/[1-9][0-9]{0,11}$", event.path()),
         );
     }
+    if host == "methstreams.ch" {
+        return Some(
+            server_host == "foxiy.st"
+                && server.query().is_none()
+                && event.path().strip_prefix("/game/").is_some_and(|slug| {
+                    matches_fixed!(r"^m-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{4}$", slug)
+                        && server
+                            .path()
+                            .strip_prefix("/event/")
+                            .and_then(|path| path.strip_prefix(slug))
+                            .is_some_and(|suffix| {
+                                matches_fixed!(r"^/main/[1-9][0-9]{0,2}$", suffix)
+                            })
+                }),
+        );
+    }
     if matches!(server_host, "foxiy.st" | "fxtrend.st")
-        && matches!(
-            host,
-            "foxiy.st" | "trend48.st" | "buffstreams.ch" | "mlbbite.org"
-        )
+        && matches!(host, "foxiy.st" | "trend8.st" | "buffstreams.ch")
     {
-        let event_path = event.path();
-        let path = if host == "mlbbite.org" {
-            format!("/event{}", event_path)
-        } else {
-            event_path.to_string()
-        };
-        if matches_fixed!(r"^/event/(?:m-|ppv-)[a-z0-9]+(?:-[a-z0-9]+)*$", &path) {
+        let path = event.path();
+        if matches_fixed!(r"^/event/(?:m-|ppv-)[a-z0-9]+(?:-[a-z0-9]+)*$", path) {
             return Some(
                 server.path() == path
-                    || server
-                        .path()
-                        .strip_prefix(path.as_str())
-                        .is_some_and(|suffix| {
-                            matches_fixed!(
-                                r"^/(?:hotel|core|vector|vertex|foxtrot)/[1-9][0-9]{0,2}$",
-                                suffix
-                            )
-                        }),
+                    || server.path().strip_prefix(path).is_some_and(|suffix| {
+                        matches_fixed!(
+                            r"^/(?:hotel|core|vector|vertex|foxtrot|main)/[1-9][0-9]{0,2}$",
+                            suffix
+                        )
+                    }),
             );
         }
     }
-    if host == "dudestream1.com" && server_host == "embedsports.me" {
-        return Some(
-            matches_fixed!(r"^/[a-z0-9]+(?:-[a-z0-9]+)*/$", event.path())
-                && matches_fixed!(
-                    r"^/(?:basketball|american-football|ice-hockey|baseball)/[a-z0-9]+(?:-[a-z0-9]+)*-vs-[a-z0-9]+(?:-[a-z0-9]+)*-stream-[12]$",
-                    server.path(),
-                ),
-        );
+    if host == "dudestream1.com" {
+        return Some(dudestream_frame(&event, &server).is_some());
     }
     if host == "iohit.st" && server_host == "embed.st" {
         let event_slug = event.path().strip_prefix("/event/")?;
@@ -381,22 +526,235 @@ fn published_pair(event_url: &str, server_url: &str) -> Option<bool> {
     Some(false)
 }
 
+pub(crate) fn nhlbite_slug(url: &str) -> Option<&str> {
+    url.strip_prefix("https://nhlbite.st/").filter(|slug| {
+        matches_fixed!(
+            r"^[a-z0-9]+(?:-[a-z0-9]+)*-vs-[a-z0-9]+(?:-[a-z0-9]+)*$",
+            slug
+        )
+    })
+}
+
+pub(crate) fn dudestream_frame<'a>(
+    page: &Url,
+    player: &'a Url,
+) -> Option<(crate::types::League, [&'a str; 2])> {
+    use crate::types::League;
+    if page.host_str()? != "dudestream1.com"
+        || !matches!(player.host_str()?, "embedsports.me" | "sportsframe.me")
+        || exact_page(page.as_str()).is_none()
+        || exact_page(player.as_str()).is_none()
+    {
+        return None;
+    }
+    let post = cached_regex!(r"^/(cfb|nfl|nba|wnba|nhl|mlb)([0-9]{1,3})/$")
+        .unwrap()
+        .captures(page.path())?;
+    if post[2].trim_start_matches('0').is_empty() {
+        return None;
+    }
+    let (league, sport) = match &post[1] {
+        "cfb" => (League::Ncaaf, "american-football"),
+        "nfl" => (League::Nfl, "american-football"),
+        "nba" => (League::Nba, "basketball"),
+        "wnba" => (League::Wnba, "basketball"),
+        "nhl" => (League::Nhl, "ice-hockey"),
+        "mlb" => (League::Mlb, "baseball"),
+        _ => return None,
+    };
+    let path = player
+        .path()
+        .strip_prefix('/')?
+        .strip_prefix(sport)?
+        .strip_prefix('/')?;
+    let matchup = path
+        .strip_suffix("-stream-1")
+        .or_else(|| path.strip_suffix("-stream-2"))?;
+    let (left, right) = matchup.split_once("-vs-")?;
+    if right.contains("-vs-")
+        || ![left, right]
+            .iter()
+            .all(|name| matches_fixed!(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", name))
+    {
+        return None;
+    }
+    Some((league, [left, right]))
+}
+
+pub(crate) fn crichd_event_slug(url: &str) -> Option<&str> {
+    url.strip_prefix("https://crichd.pk/event/")
+        .or_else(|| url.strip_prefix("https://m.crichd.pk/event/"))
+        .or_else(|| url.strip_prefix("https://www.footystreams.pk/events/"))
+        .filter(|slug| matches_fixed!(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", slug))
+}
+
+pub(crate) fn trend_event(event: &str) -> Option<([String; 2], &str)> {
+    let slug = event.strip_prefix("https://rigiy.st/event/m-")?;
+    let (matchup, date) = slug.rsplit_once('-')?;
+    if !matches_fixed!(r"^[0-9]{4}$", date) {
+        return None;
+    }
+    // The publisher omits the year. Accept February 29 here and check the year at kickoff.
+    chrono::NaiveDate::from_ymd_opt(2000, date[..2].parse().ok()?, date[2..].parse().ok()?)?;
+    Some((slug_pair(matchup)?, date))
+}
+
+fn trend_player(event: &str, server: &str) -> bool {
+    use crate::types::League;
+    let Some((teams, date)) = trend_event(event) else {
+        return false;
+    };
+    let same_team = |league, team: &str, alias: &str| {
+        let owners = &crate::identity::catalog().owners;
+        let owner = |name: &str| {
+            owners.get(&crate::identity::alias_key(
+                league,
+                &crate::identity::normalized_name(name),
+            ))
+        };
+        owner(team).is_some_and(|ids| ids.len() == 1 && owner(alias) == Some(ids))
+    };
+    if let Some(alias) = server.strip_prefix("https://trengdft.st/top/nba-") {
+        return matches_fixed!(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", alias)
+            && teams.iter().any(|team| same_team(League::Nba, team, alias));
+    }
+    if let Some(parts) = cached_regex!(
+        r"^https://trengdft\.st/tai/nhl/(\d{4}-\d{2}-\d{2})/([a-z]{2,4})-([a-z]{2,4})$"
+    )
+    .unwrap()
+    .captures(server)
+    {
+        return chrono::NaiveDate::parse_from_str(&parts[1], "%Y-%m-%d")
+            .is_ok_and(|day| day.format("%m%d").to_string() == date)
+            && [(0, 1), (1, 0)].into_iter().any(|(a, b)| {
+                same_team(League::Nhl, &teams[a], &parts[2])
+                    && same_team(League::Nhl, &teams[b], &parts[3])
+            });
+    }
+    matches_fixed!(r"^https://gistero\.st/embed/[a-z0-9]{8}$", server)
+}
+
+pub(crate) fn embedded_player(event: &str, server: &str) -> Option<&'static str> {
+    if event == "https://piratecat.store/" {
+        return matches_fixed!(
+            r"^https://piratecat\.store/smartplayer\.php\?hd=[a-z0-9]+(?:-[a-z0-9]+)*=ch(?:0[1-9]|[1-9][0-9]|100)$",
+            server,
+        ).then_some("piratecat");
+    }
+    if !valid_event_page_pair(event, server) {
+        return None;
+    }
+    let page = exact_page(event)?;
+    let player = Url::parse(server).ok()?;
+    framed_source(&page, &player)
+}
+
+fn framed_source(page: &Url, player: &Url) -> Option<&'static str> {
+    match page.host_str()? {
+        "nflstreams.org" | "go2watch.st" => Some("nfl"),
+        "ms.buffstream.io" | "streameasthd.app" => Some("legacy"),
+        "dudestream1.com" => Some("dudestream"),
+        "trend8.st" | "rigiy.st" => Some("trend"),
+        "sportsbite.org" if player.path().starts_with("/selfhost/embed/") => Some("sportsbite"),
+        _ => None,
+    }
+}
+
+pub(crate) fn event_playback_route(
+    event: &str,
+    server: &str,
+    game_id: &str,
+) -> Option<&'static str> {
+    if !valid_event_for_game(event, server, game_id) {
+        return None;
+    }
+    let page = Url::parse(event).ok()?;
+    let player = Url::parse(server).ok()?;
+    Some(match page.host_str()? {
+        "ppv.st" => "public",
+        "methstreams.st" | "crackstreams.st" | "buffstreams.ch" | "buffstreams.tips"
+        | "methstreams1.st" | "methstreams.vg" | "nhlbite.st"
+            if matches!(
+                player.host_str(),
+                Some("fxtrend.st" | "foxiy.st" | "ftrnd.st")
+            ) =>
+        {
+            "topstreamer"
+        }
+        _ if framed_source(&page, &player).is_some() => "embedded",
+        _ => "direct",
+    })
+}
+
+pub(crate) fn same_buffstream_team(a: &str, b: &str, college: bool) -> bool {
+    if !college || a == b {
+        return a == b;
+    }
+    fn letters(slug: &str) -> impl Iterator<Item = u8> + '_ {
+        let rank = cached_regex!(r"^(?:stream-)?(?:[1-9]|1[0-9]|2[0-5])-").unwrap();
+        let start = rank.find(slug).map_or(0, |prefix| prefix.end());
+        slug[start..].bytes().filter(|byte| *byte != b'-')
+    }
+    letters(a).eq(letters(b))
+}
+
 pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
-    if let Some(valid) = published_pair(event_url, server_url) {
+    valid_event_for_game(event_url, server_url, "")
+}
+
+pub(crate) fn valid_event_for_game(event_url: &str, server_url: &str, game_id: &str) -> bool {
+    valid_event_at(event_url, server_url, game_id, None)
+}
+
+pub(crate) fn valid_event_at(
+    event_url: &str,
+    server_url: &str,
+    game_id: &str,
+    kickoff: Option<i64>,
+) -> bool {
+    if event_url.starts_with("https://rigiy.st/") {
+        return trend_player(event_url, server_url);
+    }
+    if let Some(slug) = nhlbite_slug(event_url) {
+        return server_url
+            .strip_prefix("https://ftrnd.st/event/m-")
+            .and_then(|value| value.rsplit_once('-'))
+            .is_some_and(|(teams, date)| {
+                teams == slug && matches_fixed!(r"^[0-9]{4}(?:/main/[1-9][0-9]{0,2})?$", date)
+            });
+    }
+    if event_url.starts_with("https://foxtrend.fyi/") {
+        let (Some(event), Some(server)) = (exact_page(event_url), exact_page(server_url)) else {
+            return false;
+        };
+        let Some(slug) = event
+            .path()
+            .strip_prefix("/game/")
+            .filter(|slug| matches_fixed!(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", slug))
+        else {
+            return false;
+        };
+        return match server.host_str() {
+            Some("foxiy.st") => server.path() == format!("/event/ppv-{slug}"),
+            Some("ftrnd.st") => server.path() == format!("/event/{slug}"),
+            _ => false,
+        };
+    }
+    if event_url.starts_with("https://watchwrestling.re/")
+        || event_url.starts_with("https://wrestlinglive.in/")
+    {
+        return crate::wrestling_posts::valid_pair(event_url, server_url);
+    }
+    if let Some(valid) = published_pair(event_url, server_url, game_id, kickoff) {
         return valid;
     }
     if event_url.starts_with("https://sportsfeed24.st/fixture/") {
-        return sportsfeed_pair(event_url, server_url);
+        return sportsfeed_pair(event_url, server_url, game_id, None);
     }
-    if event_url.starts_with("https://streamed.st/watch/")
-        || event_url.starts_with("https://api.kultsport.com/api/matches/all#")
-    {
+    if event_url.starts_with("https://api.kultsport.com/api/matches/all#") {
         let (Some(event), Some(server)) = (open_url(event_url), open_url(server_url)) else {
             return false;
         };
-        let streamed = event.host_str() == Some("streamed.st")
-            && event.fragment().is_none()
-            && matches_fixed!(r"^/watch/[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$", event.path());
         let live = event.host_str() == Some("api.kultsport.com")
             && event.path() == "/api/matches/all"
             && event
@@ -405,41 +763,38 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
         return event.query().is_none()
             && server.query().is_none()
             && server.fragment().is_none()
-            && (streamed || live)
+            && live
             && (server.host_str() == Some("embed.st")
                 && matches_fixed!(
                     r"^/embed/[a-z][a-z0-9-]{0,39}/[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}/[1-9][0-9]{0,2}$",
                     server.path(),
                 )
-                || live
-                    && server.host_str() == Some("embedindia.st")
+                || server.host_str() == Some("embedindia.st")
                     && matches_fixed!(
                         r"^/embed/(?:nfl|cfb|nba|wnba|nhl|mlb|f1)/[a-zA-Z0-9/-]{1,150}$",
                         server.path(),
                     ));
     }
 
-    if event_url.starts_with("https://crichd.pk/event/")
-        || event_url.starts_with("https://m.crichd.pk/event/")
-    {
-        let (Some(event), Some(server)) = (exact_page(event_url), exact_page(server_url)) else {
-            return false;
+    if let Some(slug) = crichd_event_slug(event_url) {
+        let prefix = if event_url.starts_with("https://www.footystreams.pk/") {
+            "https://playeraio.top/alpha/"
+        } else {
+            "https://playerbee.top/charlie/"
         };
-        let Some(slug) = cached_regex!(r"^/event/([a-z0-9]+(?:-[a-z0-9]+)*)$")
-            .unwrap()
-            .captures(event.path())
-            .map(|capture| capture[1].to_string())
-        else {
-            return false;
-        };
-        return matches!(event.host_str(), Some("crichd.pk" | "m.crichd.pk"))
-            && server.host_str() == Some("playerbee.top")
-            && cached_regex!(r"^/charlie/([a-z0-9]+(?:-[a-z0-9]+)*)/[1-9][0-9]{0,9}$")
-                .unwrap()
-                .captures(server.path())
-                .is_some_and(|player| &player[1] == slug.as_str());
+        return server_url
+            .strip_prefix(prefix)
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(name, id)| name == slug && matches_fixed!(r"^[1-9][0-9]{0,9}$", id));
     }
 
+    if let Some(key) = event_url.strip_prefix("https://sportsbite.org/watch/") {
+        return crate::listing_json::sportsbite_event_url(key).as_deref() == Some(event_url)
+            && matches_fixed!(
+                r"^https://sportsbite\.org/selfhost/embed/s-[0-9a-f]{20}$",
+                server_url
+            );
+    }
     if event_url.starts_with("https://sportsbite.org/event/") {
         let (Some(event), Some(server)) = (exact_page(event_url), open_url(server_url)) else {
             return false;
@@ -451,6 +806,14 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
         else {
             return false;
         };
+        // The catalog lists self-hosted players under the event itself; their ids carry no matchup.
+        if server.host_str() == Some("sportsbite.org")
+            && server.query().is_none()
+            && server.fragment().is_none()
+            && matches_fixed!(r"^/selfhost/embed/s-[0-9a-f]{20}$", server.path())
+        {
+            return true;
+        }
         let Some(server_slug) =
             cached_regex!(r"^/(?:lol-embed|rs-embed)/embed/([a-z0-9]+(?:-[a-z0-9]+)*)$")
                 .unwrap()
@@ -480,21 +843,20 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
                 .is_some_and(|query| matches_fixed!(r"^v=high&emb=[1-9][0-9]{0,5}$", query));
     }
 
-    if event_url.starts_with("https://nflstreams.org/")
+    if crate::source_api::nfl_team_url(event_url)
         || server_url.starts_with("https://piratecat.store/")
     {
-        let (Some(event), Some(server)) = (exact_page(event_url), open_url(server_url)) else {
+        let Some(server) = open_url(server_url) else {
             return false;
         };
         let mut pairs = server.query_pairs();
         let Some((key, value)) = pairs.next() else {
             return false;
         };
-        return event.host_str() == Some("nflstreams.org")
-            && matches_fixed!(r"^/teams/[a-z0-9]+(?:-[a-z0-9]+)*-live/$", event.path())
+        return crate::source_api::nfl_team_url(event_url)
             && server.host_str() == Some("piratecat.store")
             && server.fragment().is_none()
-            && server.path() == "/sports/player.php"
+            && matches!(server.path(), "/sports/player.php" | "/smartplayer.php")
             && server_url.len() <= 2000
             && pairs.next().is_none()
             && key == "hd"
@@ -550,7 +912,10 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
         return false;
     };
     match (event.host_str(), server.host_str()) {
-        (Some("ms.buffstream.io" | "streameasthd.app"), Some("embedsports.me")) => {
+        (
+            Some("ms.buffstream.io" | "streameasthd.app"),
+            Some("embedsports.me" | "sportsframe.me"),
+        ) => {
             if let Some(event) = cached_regex!(
                 r"^/(mma|boxing|wwe|f1|motor)-streams/([a-z0-9]+(?:-[a-z0-9]+)*)-live-stream$"
             )
@@ -602,7 +967,23 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
                 "mlb" => "baseball",
                 _ => "american-football",
             };
-            pair[1] == *sport && (team[2] == pair[2] || team[2] == pair[3])
+            let college = &team[1] == "cfb";
+            pair[1] == *sport
+                && (same_buffstream_team(&team[2], &pair[2], college)
+                    || same_buffstream_team(&team[2], &pair[3], college))
+        }
+        (Some("mlbbox.me"), Some("mlbbox.me")) => {
+            let event = cached_regex!(r"^/mlb/([a-z0-9]+(?:-[a-z0-9]+)*)-stream$").unwrap();
+            let server =
+                cached_regex!(r"^/([a-z0-9]+(?:-[a-z0-9]+)*)-live/mlb/stream-[1-9][0-9]{0,2}$")
+                    .unwrap();
+            event
+                .captures(event_url.strip_prefix("https://mlbbox.me").unwrap_or(""))
+                .is_some_and(|event| {
+                    server
+                        .captures(server_url.strip_prefix("https://mlbbox.me").unwrap_or(""))
+                        .is_some_and(|server| event[1] == server[1])
+                })
         }
         (Some("mlbbox.me"), Some("embedsports.me")) => {
             let matchup = cached_regex!(r"^/mlb/([a-z0-9-]+)-vs-([a-z0-9-]+)-stream$").unwrap();
@@ -620,7 +1001,16 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
         (Some("tvapp1.pk"), _) => {
             event_url == server_url && matches_fixed!(r"^/watch/[a-zA-Z0-9-]{1,120}$", event.path())
         }
-        (Some("buffstreams.ch" | "methstreams.vg"), Some("foxiy.st")) => {
+        (Some("buffstreams.tips" | "methstreams1.st"), Some("ftrnd.st")) => {
+            matches_fixed!(
+                r"^/event/m-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{4}$",
+                event.path()
+            ) && server
+                .path()
+                .strip_prefix(event.path())
+                .is_some_and(|suffix| matches_fixed!(r"^/main/[1-9][0-9]{0,2}$", suffix))
+        }
+        (Some("buffstreams.ch" | "buffstreams.tips" | "methstreams.vg"), Some("foxiy.st")) => {
             matches_fixed!(r"^/event/[a-z0-9]+(?:-[a-z0-9]+)*$", event.path())
                 && server
                     .path()
@@ -632,7 +1022,10 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
                         )
                     })
         }
-        (Some("methstreams.st" | "crackstreams.st"), Some("fxtrend.st" | "foxiy.st")) => {
+        (
+            Some("methstreams.st" | "crackstreams.st"),
+            Some("fxtrend.st" | "foxiy.st" | "ftrnd.st"),
+        ) => {
             let path = event.path();
             let server_path = server.path();
             if server.host_str() == Some("foxiy.st")
@@ -684,19 +1077,25 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
                     server_path,
                 )
         }
-        (Some("vipbox.fm"), Some("vipbox.fm")) => {
+        (Some("vipbox.ga"), Some("vipbox.ga")) => {
             let pattern =
-                cached_regex!(r"^/onair/(ncaaf|nfl|nba|nhl)/([a-z0-9]+(?:-[a-z0-9]+)*)$").unwrap();
+                cached_regex!(r"^/onair/(ncaaf|nfl|nba|nhl|wwe)/([a-z0-9]+(?:-[a-z0-9]+)*)$")
+                    .unwrap();
             pattern.captures(event.path()).is_some_and(|capture| {
+                if &capture[1] == "wwe"
+                    && crate::wrestling_posts::show(&capture[2].replace('-', " ")).is_none()
+                {
+                    return false;
+                }
                 cached_regex!(
-                    r"^/live/(ncaaf|nfl|nba|nhl)/([a-z0-9]+(?:-[a-z0-9]+)*)-[1-9][0-9]{0,3}$"
+                    r"^/live/(ncaaf|nfl|nba|nhl|wwe)/([a-z0-9]+(?:-[a-z0-9]+)*)-[1-9][0-9]{0,3}$"
                 )
                 .unwrap()
                 .captures(server.path())
                 .is_some_and(|player| player[1] == capture[1] && player[2] == capture[2])
             })
         }
-        (Some("www.vipboxtv.sk"), Some("www.vipboxtv.sk")) => {
+        (Some("www.vipboxtv.st"), Some("www.vipboxtv.st")) => {
             let pattern = cached_regex!(r"^/cfb/([a-z0-9]+(?:-[a-z0-9]+)*)-stream-live$").unwrap();
             pattern.captures(event.path()).is_some_and(|capture| {
                 cached_regex!(r"^/cfb/[1-9][0-9]{0,3}/stream-([a-z0-9]+(?:-[a-z0-9]+)*)-live$")
@@ -707,11 +1106,12 @@ pub fn valid_event_page_pair(event_url: &str, server_url: &str) -> bool {
         }
         (Some("strikeout.im"), Some("strikeout.im")) => {
             let pattern = cached_regex!(
-                r"^/(college-football|nfl|nba|nhl|mlb)/stream-([a-z0-9]+(?:-[a-z0-9]+)*)-live$"
+                r"^/(college-football|nfl|nba|nhl|mlb|wwe)/stream-([a-z0-9]+(?:-[a-z0-9]+)*)-live$"
             )
             .unwrap();
             pattern.captures(event.path()).is_some_and(|capture| {
-                cached_regex!(r"^/(college-football|nfl|nba|nhl|mlb)/[1-9][0-9]{0,3}/([a-z0-9]+(?:-[a-z0-9]+)*)-stream$")
+                if &capture[1]=="wwe" && crate::wrestling_posts::show(&capture[2].replace('-'," ")).is_none() {return false;}
+                cached_regex!(r"^/(college-football|nfl|nba|nhl|mlb|wwe)/[1-9][0-9]{0,3}/([a-z0-9]+(?:-[a-z0-9]+)*)-stream$")
                     .unwrap().captures(server.path()).is_some_and(|player|
                         player[1] == capture[1] && player[2] == capture[2])
             })
@@ -759,6 +1159,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sportsbite_selfhost_players_pair_with_their_event() {
+        let event = "https://sportsbite.org/event/fg-ne-det";
+        let player = "https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27";
+        assert!(valid_event_page_pair(event, player));
+        for server in [
+            "https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27?v=high&emb=1",
+            "https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a2",
+            "https://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27/1",
+            "https://example.com/selfhost/embed/s-94cf26b47aea750f8a27",
+            "https://sportsbite.org/247-embed/embed/tsn3?emb=101",
+            "http://sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27",
+            "https://sportsbite.org:8443/selfhost/embed/s-94cf26b47aea750f8a27",
+            "https://user@sportsbite.org/selfhost/embed/s-94cf26b47aea750f8a27",
+        ] {
+            assert!(!valid_event_page_pair(event, server), "{server}");
+        }
+    }
+
+    #[test]
+    fn methstreams_games_pair_with_their_foxiy_main_feeds() {
+        let event = "https://methstreams.ch/game/m-buffalo-bills-vs-new-york-jets-1115";
+        let server = "https://foxiy.st/event/m-buffalo-bills-vs-new-york-jets-1115/main/1";
+        assert!(valid_event_page_pair(event, server));
+        for invalid in [
+            server.replace("/main/1", "/main/0"),
+            server.replace("/main/1", "/hotel/1"),
+            server.replace("/main/1", ""),
+            server.replace("buffalo-bills", "miami-dolphins"),
+            server.replace("foxiy.st", "fxtrend.st"),
+            format!("{server}?next=1"),
+        ] {
+            assert!(!valid_event_page_pair(event, &invalid), "{invalid}");
+        }
+        assert!(!valid_event_page_pair(
+            "https://methstreams.ch/game/nfl-network-m",
+            "https://foxiy.st/event/nfl-network-m"
+        ));
+    }
+
+    #[test]
     fn sportsurgei_bkfc_live3_requires_the_exact_published_route() {
         let event = "https://sportsurgei.is/Jamel-Herring-vs-John-Dodson/79537";
         let server = "https://live3.totalsportek.vg/Jamel-Herring-vs-John-Dodson/79537";
@@ -782,6 +1222,35 @@ mod tests {
         assert!(!valid_event_page_pair(
             &event.replace("sportsurgei.is", "nbabitez.com"),
             server
+        ));
+    }
+
+    #[test]
+    fn sportsurge_casa_and_nbabitez_accept_exact_totalsportek_today_routes() {
+        let path = "/Boston-Celtics-vs-Dallas-Mavericks/75512";
+        let server_hosts = ["live", "live2", "live3", "live4", "live5", "live6"];
+        for event_host in ["www.sportsurge.casa", "nbabitez.com"] {
+            let event = format!("https://{event_host}{path}");
+            assert!(!valid_event_page_pair(
+                &event,
+                &format!("https://live7.totalsportek.today{path}")
+            ));
+            for server_host in server_hosts {
+                let server = format!("https://{server_host}.totalsportek.today{path}");
+                assert!(valid_event_page_pair(&event, &server), "{server}");
+                for invalid in [
+                    server.replace("/75512", "/75513"),
+                    server.replace(".today", ".vg"),
+                    format!("{server}?next=1"),
+                    format!("{server}#player=clappr"),
+                ] {
+                    assert!(!valid_event_page_pair(&event, &invalid), "{invalid}");
+                }
+            }
+        }
+        assert!(!valid_event_page_pair(
+            "https://www.sportsurge.casa/Viddal-Riley-vs-Seydi-Coupe/81258",
+            "https://live5.totalsportek.today/Viddal-Riley-vs-Seydi-Coupe/81257"
         ));
     }
 
@@ -864,7 +1333,7 @@ mod tests {
     fn published_player_suffixes_do_not_compile_per_event_patterns() {
         let routes = [
             (
-                "https://trend48.st/event/ppv-rangers-vs-canucks",
+                "https://trend8.st/event/ppv-rangers-vs-canucks",
                 "https://embed.st/embed-noads/admin/ppv-rangers-vs-canucks/1",
             ),
             (
@@ -896,12 +1365,12 @@ mod tests {
                 "https://foxiy.st/event/m-detroit-lions-vs-carolina-panthers-1005/core/1",
             ),
             (
-                "https://vipbox.fm/onair/ncaaf/montana-state-vs-idaho",
-                "https://vipbox.fm/live/ncaaf/montana-state-vs-idaho-2",
+                "https://vipbox.ga/onair/ncaaf/montana-state-vs-idaho",
+                "https://vipbox.ga/live/ncaaf/montana-state-vs-idaho-2",
             ),
             (
-                "https://www.vipboxtv.sk/cfb/montana-state-vs-idaho-stream-live",
-                "https://www.vipboxtv.sk/cfb/2/stream-montana-state-vs-idaho-live",
+                "https://www.vipboxtv.st/cfb/montana-state-vs-idaho-stream-live",
+                "https://www.vipboxtv.st/cfb/2/stream-montana-state-vs-idaho-live",
             ),
             (
                 "https://strikeout.im/college-football/stream-montana-state-vs-idaho-live",

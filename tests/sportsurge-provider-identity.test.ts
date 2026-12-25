@@ -40,9 +40,24 @@ test('new Sportsurge candidates carry their verified event matchup without dropp
     events:[event],rejectedGames:[],catalogIssues:[]};
   const candidates=sportsurgeCandidates({current:{catalog,receivedAt:at},previous:null,lastComplete:null,games:[game],now:at});
   assert.equal(candidates.length,1);
-  assert.deepEqual(candidates[0].locator,{...makeLocator(false),expectedMatchup});
+  assert.deepEqual(candidates[0].locator,{...makeLocator(false),expectedEvent:{league:'ncaaf',kickoff:Date.parse('2026-10-07T23:00:00Z'),subject:{kind:'matchup',teams:[
+    {id:'ncaaf:espn:ncaaf:338',name:'Kennesaw State Owls',aliases:['Kennesaw State Owls','Kennesaw State Owls','Ken']},
+    {id:'ncaaf:espn:ncaaf:55',name:'Jacksonville State Gamecocks',aliases:['Jacksonville State Gamecocks','Jacksonville State Gamecocks','Jac']},
+  ]}}});
   assert.deepEqual(CandidateLocatorSchema.parse(makeLocator(false)),makeLocator(false));
   assert.equal('expectedMatchup' in makeLocator(false),false);
+});
+
+test('Sportsurge compares offset kickoff times on the same UTC day as the schedule', async () => {
+  const locator = {...makeLocator(), expectedMatchup: {...expectedMatchup, kickoff: at}};
+  const html = '<h1>Jax State vs Kennesaw St</h1><time datetime="2026-10-07T20:15:00-04:00"></time>';
+  const provider = sportsurgeV2Provider(requester(html), async url => ({
+    root: resource(new URL(media), url, 'playlist', requester(html)), close() {},
+  }));
+  const playback = await provider.open(locator, new AbortController().signal);
+  playback.close();
+  await assert.rejects(sportsurgeV2Provider(requester(html.replace('10-07', '10-06')))
+    .open(locator, new AbortController().signal), /conflicting event date/);
 });
 
 test('a concrete wrong-game Sportsurge page cannot supply static media or reach browser fallback',async()=>{
@@ -74,7 +89,7 @@ test('verified pro-team source identities retain exact full-pair headline eviden
   const fixtures:unknown=JSON.parse(readFileSync(new URL('./fixtures/sportsurge-pro-headlines.json',import.meta.url),'utf8'));
   assert.ok(Array.isArray(fixtures));
   const expected={league:'mlb' as const,teams:['Tampa Bay Rays','Cleveland Guardians'] as const};
-  const {publishedFootballMatchup}=await import('../lib/playback/providers/sportsurge-matchup.ts');
+  const {publishedFootballMatchup}=await import('../lib/playback/identity.ts');
   for(const fixture of fixtures){assert.ok(fixture&&typeof fixture==='object'&&'title'in fixture&&typeof fixture.title==='string'&&'h1'in fixture&&typeof fixture.h1==='string');
     assert.equal(publishedFootballMatchup(expected,fixture.title),'matches');assert.equal(publishedFootballMatchup(expected,fixture.h1),'matches');}
   assert.equal(publishedFootballMatchup(expected,'Rays vs Guardians'),'unknown');
@@ -99,24 +114,6 @@ test('a matched pro outer page cannot override a conflicting selected child matc
   try{assert.equal(playback.player?.url,player.url);assert.equal(playback.root,null);}finally{playback.close();}
 });
 
-test('a downstream date cannot inherit an earlier pair match when the source published no event date',async()=>{
-  const parent='https://provider.example/baseball',child=parent+'/player';
-  const locator={provider:'sportsurge-v2' as const,eventId:'mlb:1',providerId:'one',url:parent,
-    expectedMatchup:{league:'mlb' as const,teams:['Tampa Bay Rays','Cleveland Guardians'] as [string,string]}};
-  const request=async(url:URL)=>new Response(url.href===parent?'<title>Tampa Bay Rays vs Cleveland Guardians</title><iframe src="'+child+'"></iframe>':'<title>Player</title><time datetime="2026-10-12T19:00:00Z"></time>',{headers:{'content-type':'text/html'}});
-  await assert.rejects(sportsurgeV2Provider(request,async()=>({root:null,player:{url:'https://embed.st/embed/baseball/game/1',referer:child},close(){}}))
-    .open(locator,new AbortController().signal),{name:'ProviderDeferredError',reason:'unverified'});
-});
-
-for(const wrapper of ['hidden','template','details'])test('an unselected '+wrapper+' static child cannot establish a generic entry page event identity',async()=>{
-  const parent='https://provider.example/generic',child=parent+'/hidden-player';
-  const locator={provider:'sportsurge-v2' as const,eventId:'mlb:1',providerId:'one',url:parent,
-    expectedMatchup:{league:'mlb' as const,teams:['Tampa Bay Rays','Cleveland Guardians'] as [string,string]}};
-  const request=async(url:URL)=>new Response(url.href===parent?'<title>Live Player</title>'+ (wrapper==='hidden'?'<div hidden>':'<'+wrapper+'>')+'<iframe src="'+child+'"></iframe>'+(wrapper==='hidden'?'</div>':'</'+wrapper+'>'):'<title>Tampa Bay Rays vs Cleveland Guardians</title>',{headers:{'content-type':'text/html'}});
-  await assert.rejects(sportsurgeV2Provider(request,async()=>({root:null,player:{url:'https://embed.st/embed/baseball/game/1',referer:parent},close(){}}))
-    .open(locator,new AbortController().signal),{name:'ProviderDeferredError',reason:'unverified'});
-});
-
 test('unselected static child contradictions cannot veto the browser-selected player',async()=>{
   const parent='https://provider.example/baseball',child=parent+'/unselected';
   const locator={provider:'sportsurge-v2' as const,eventId:'mlb:1',providerId:'one',url:parent,
@@ -129,11 +126,15 @@ test('unselected static child contradictions cannot veto the browser-selected pl
   }
 });
 
-test('browser-selected existing child metadata can establish a generic source event identity',async()=>{
-  const parent='https://provider.example/generic',child=parent+'/selected-player';
+test('a page that names no game hands its browser-selected player off on the strength of the listing',async()=>{
+  // Sportsurge pairs each provider link with its event; many providers serve a channel page that never names the game.
+  const parent='https://provider.example/generic',child=parent+'/player';
   const locator={provider:'sportsurge-v2' as const,eventId:'mlb:1',providerId:'one',url:parent,
-    expectedMatchup:{league:'mlb' as const,teams:['Tampa Bay Rays','Cleveland Guardians'] as [string,string]}};
-  const request=async(url:URL)=>new Response(url.href===parent?'<title>Live Player</title><iframe src="'+child+'"></iframe>':'<title>Tampa Bay Rays vs Cleveland Guardians</title>',{headers:{'content-type':'text/html'}});
-  const playback=await sportsurgeV2Provider(request,async()=>({root:null,player:{url:'https://embed.st/embed/baseball/game/1',referer:child},close(){}})).open(locator,new AbortController().signal);
-  try{assert.equal(playback.root,null);assert.ok(playback.player);}finally{playback.close();}
+    expectedMatchup:{league:'mlb' as const,teams:['Tampa Bay Rays','Cleveland Guardians'] as [string,string],kickoff:Date.parse('2026-10-11T19:00:00Z')}};
+  const player={url:'https://embedcenter.st/embed/ch35.php',referer:child};
+  for(const nested of ['<title>Live Player</title>','<title>Player</title><time datetime="2026-10-11T19:00:00Z"></time>']){
+    const request=async(url:URL)=>new Response(url.href===parent?'<title>Live Player</title><iframe src="'+child+'"></iframe>':nested,{headers:{'content-type':'text/html'}});
+    const playback=await sportsurgeV2Provider(request,async()=>({root:null,player,close(){}})).open(locator,new AbortController().signal);
+    try{assert.equal(playback.root,null);assert.equal(playback.player?.url,player.url);}finally{playback.close();}
+  }
 });

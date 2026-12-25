@@ -4,6 +4,7 @@ pub use crate::types::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub type Source = ListingSource;
 
@@ -91,8 +92,8 @@ pub struct Wrestling {
 #[serde(untagged)]
 pub enum GameKind {
     Matchup {
-        home: Team,
-        away: Team,
+        home: Arc<Team>,
+        away: Arc<Team>,
         redzone: bool,
         #[serde(
             rename = "possession",
@@ -121,6 +122,10 @@ pub enum GameKind {
 pub struct Game {
     pub id: String,
     pub league: League,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_ref: Option<crate::types::ProviderEventRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_ref: Option<crate::types::ProviderEventRef>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
@@ -429,10 +434,34 @@ pub enum MediaDeferralReason {
     Timeout,
     Cancelled,
     Unverified,
+    Deadline,
+    ByteBudget,
+    RequestBudget,
+    ConnectBudget,
+    TunnelBudget,
+    FrameBudget,
+    FrameDetached,
+    ScriptFailed,
+    AmbiguousPlayer,
+    UnrecognizedPlayer,
+    SelectionChanged,
+    WindowClosed,
+    PlayerNetworkError,
+    UpstreamHttp,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenTiming {
+    #[serde(flatten)]
+    pub sample: crate::video_screen::VideoScreen,
+    pub elapsed_ms: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MediaTimings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<ScreenTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -494,6 +523,7 @@ pub enum SourceFailure {
     TimedOut,
     NetworkUnavailable,
     UnsupportedAddress,
+    SourceMoved,
     CollectorBusy,
     ResponseTooLarge,
     InvalidResponse,
@@ -597,6 +627,18 @@ pub enum DetailOutcome {
     },
 }
 impl DetailEvidence {
+    pub(super) fn valid(&self) -> bool {
+        self.polling
+            .as_ref()
+            .is_none_or(|polling| polling.unchanged_checks <= 3)
+            && self.last_success.as_ref().is_none_or(|success| {
+                success.count > 0
+                    && success
+                        .publication
+                        .as_ref()
+                        .is_none_or(|p| !p.players.is_empty())
+            })
+    }
     pub fn players(&self) -> &[ResolvedPlayer] {
         match &self.result {
             DetailOutcome::Resolved { players } => players,
@@ -735,95 +777,22 @@ pub fn is_combat_league(league: League) -> bool {
     matches!(league, League::Ufc | League::Boxing)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn persisted_evidence_rejects_forged_proof_and_invalid_ownership() {
-        let corpus: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/rust-pipeline-domain.json"
-        ))
-        .unwrap();
-        let mut feed = corpus["cases"]
-            .as_array()
-            .unwrap()
+pub(super) fn stored_observation(value: &serde_json::Value) -> Option<Observation> {
+    let row = Observation::deserialize(value).ok()?;
+    (["league", "teams", "kickoff"]
+        .iter()
+        .all(|key| value.get(*key).is_some())
+        && row.ends_at.is_none_or(|at| at > 0)
+        && ["endsAt", "legacyId", "kickoffLineage", "sport", "eventRef"]
             .iter()
-            .find(|case| case["operation"] == "working-match")
-            .unwrap()["input"]["feed"]
-            .clone();
-        assert!(validate_payload("working", &feed).is_ok());
-        feed["proof"]["presentedFrames"] = json!(2);
-        assert!(validate_payload("working", &feed).is_err());
-        feed["proof"]["presentedFrames"] = json!(3);
-        feed["identityHash"] = json!("bad");
-        assert!(validate_payload("working", &feed).is_err());
-        feed["identityHash"] = json!("a".repeat(64));
-        feed["owner"]["partitionIds"] = json!([]);
-        assert!(validate_payload("working", &feed).is_err());
-    }
-
-    #[test]
-    fn game_lifecycle_and_league_shape_must_agree() {
-        let corpus: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/rust-pipeline-domain.json"
-        ))
-        .unwrap();
-        let mut game = corpus["cases"][6]["input"]["games"][0].clone();
-        assert!(validate_payload("game", &game).is_ok());
-        game["lifecycle"] = json!("final");
-        assert!(validate_payload("game", &game).is_err());
-        game["lifecycle"] = json!("live");
-        game["league"] = json!("ufc");
-        assert!(validate_payload("game", &game).is_err());
-    }
-
-    #[test]
-    fn espn_minute_precision_and_date_only_inputs_keep_their_utc_epoch() {
-        assert_eq!(
-            parse_game_date("2026-10-18T18:00Z"),
-            Some(1_792_346_400_000)
-        );
-        assert_eq!(
-            parse_game_date("2026-10-18T18:00+00:00"),
-            Some(1_792_346_400_000)
-        );
-        assert_eq!(parse_game_date("2026-10-18"), Some(1_792_281_600_000));
-        assert_eq!(parse_game_date("2026-02-30T18:00Z"), None);
-    }
-
-    #[test]
-    fn observation_storage_preserves_the_existing_string_contract() {
-        let observation = json!({"id":"","sourceId":"","url":"relative","title":"","league":null,"teams":["",""],"kickoff":null,"rawTime":"","observedAt":0,"parserVersion":1});
-        assert!(validate_payload("observation", &observation).is_ok());
-    }
-
-    #[test]
-    fn strict_feed_ownership_and_optional_game_fields_reject_unknown_or_null_values() {
-        let corpus: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/rust-pipeline-domain.json"
-        ))
-        .unwrap();
-        let mut feed = corpus["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["operation"] == "working-match")
-            .unwrap()["input"]["feed"]
-            .clone();
-        feed["owner"]["extra"] = json!("unexpected");
-        assert!(validate_payload("working", &feed).is_err());
-        let mut game = corpus["cases"][6]["input"]["games"][0].clone();
-        game["date"] = serde_json::Value::Null;
-        assert!(validate_payload("game", &game).is_err());
-    }
+            .all(|key| value.get(*key).is_none_or(|v| !v.is_null())))
+    .then_some(row)
 }
 
 pub fn validate_payload(kind: &str, value: &serde_json::Value) -> Result<(), String> {
     use serde_json::Value;
     fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        T::deserialize(value).map_err(|error| error.to_string())
     }
     fn require(valid: bool) -> Result<(), String> {
         if valid {
@@ -925,6 +894,8 @@ pub fn validate_payload(kind: &str, value: &serde_json::Value) -> Result<(), Str
                 "possession",
                 "down",
                 "lastPlay",
+                "eventRef",
+                "sessionRef",
             ],
         ))?;
         let mut keys = vec![
@@ -941,6 +912,8 @@ pub fn validate_payload(kind: &str, value: &serde_json::Value) -> Result<(), Str
             "sourceUrls",
             "finalObservedAt",
             "graceEndsAt",
+            "eventRef",
+            "sessionRef",
         ];
         let lifecycle = match game.lifecycle {
             GameLifecycle::Scheduled => game.status == GameStatus::Pre,
@@ -1065,16 +1038,7 @@ pub fn validate_payload(kind: &str, value: &serde_json::Value) -> Result<(), Str
             }
             require(partition.week.is_none_or(f64::is_finite))
         }
-        "observation" => {
-            let row: Observation = parse(value)?;
-            require(
-                ["league", "teams", "kickoff"]
-                    .iter()
-                    .all(|key| value.get(*key).is_some())
-                    && row.ends_at.is_none_or(|at| at > 0)
-                    && optional_nonnull(value, &["endsAt", "legacyId", "kickoffLineage"]),
-            )
-        }
+        "observation" => require(stored_observation(value).is_some()),
         "binding" => {
             let row: SourceEventBinding = parse(value)?;
             require(url::Url::parse(&row.url).is_ok())
@@ -1149,7 +1113,8 @@ pub fn validate_payload(kind: &str, value: &serde_json::Value) -> Result<(), Str
                     ..
                 } => {
                     checked_at >= 0
-                        && retry_at >= 0
+                        && (checked_at..=checked_at + super::feeds::INCOMPLETE_DELAYS[4])
+                            .contains(&retry_at)
                         && (1..=5).contains(&incomplete_attempts)
                         && !matches!(
                             reason,
@@ -1178,25 +1143,117 @@ pub fn validate_payload(kind: &str, value: &serde_json::Value) -> Result<(), Str
                     ),
             )
         }
-        "detail" => {
-            let detail: DetailEvidence = parse(value)?;
-            let polling = detail
-                .polling
-                .as_ref()
-                .is_none_or(|polling| polling.unchanged_checks <= 3);
-            let success = detail.last_success.as_ref().is_none_or(|success| {
-                success.count > 0
-                    && success
-                        .publication
-                        .as_ref()
-                        .is_none_or(|publication| !publication.players.is_empty())
-            });
-            require(polling && success)
-        }
+        "detail" => require(parse::<DetailEvidence>(value)?.valid()),
         "membership" => {
             let _: SeasonMembership = parse(value)?;
             Ok(())
         }
         _ => Err(format!("unknown-payload-kind:{kind}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn persisted_evidence_rejects_forged_proof_and_invalid_ownership() {
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/rust-pipeline-domain.json"
+        ))
+        .unwrap();
+        let mut feed = corpus["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["operation"] == "working-match")
+            .unwrap()["input"]["feed"]
+            .clone();
+        assert!(validate_payload("working", &feed).is_ok());
+        feed["proof"]["presentedFrames"] = json!(2);
+        assert!(validate_payload("working", &feed).is_err());
+        feed["proof"]["presentedFrames"] = json!(3);
+        feed["identityHash"] = json!("bad");
+        assert!(validate_payload("working", &feed).is_err());
+        feed["identityHash"] = json!("a".repeat(64));
+        feed["owner"]["partitionIds"] = json!([]);
+        assert!(validate_payload("working", &feed).is_err());
+    }
+
+    #[test]
+    fn persisted_incomplete_checks_keep_the_retry_bound() {
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/rust-pipeline-domain.json"
+        ))
+        .unwrap();
+        let feed = &corpus["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["operation"] == "working-match")
+            .unwrap()["input"]["feed"];
+        let check = |retry_after: i64| {
+            json!({"version":1,"gameId":feed["candidate"]["gameId"],"gameDate":null,"identityHash":feed["identityHash"],"owner":feed["owner"],
+                "outcome":{"kind":"incomplete","checkedAt":1000,"retryAt":1000+retry_after,"incompleteAttempts":1}})
+        };
+        assert!(validate_payload("check", &check(600_000)).is_ok());
+        assert!(validate_payload("check", &check(600_001)).is_err());
+        assert!(validate_payload("check", &check(-1)).is_err());
+    }
+
+    #[test]
+    fn game_lifecycle_and_league_shape_must_agree() {
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/rust-pipeline-domain.json"
+        ))
+        .unwrap();
+        let mut game = corpus["cases"][6]["input"]["games"][0].clone();
+        assert!(validate_payload("game", &game).is_ok());
+        game["lifecycle"] = json!("final");
+        assert!(validate_payload("game", &game).is_err());
+        game["lifecycle"] = json!("live");
+        game["league"] = json!("ufc");
+        assert!(validate_payload("game", &game).is_err());
+    }
+
+    #[test]
+    fn espn_minute_precision_and_date_only_inputs_keep_their_utc_epoch() {
+        assert_eq!(
+            parse_game_date("2026-10-18T18:00Z"),
+            Some(1_792_346_400_000)
+        );
+        assert_eq!(
+            parse_game_date("2026-10-18T18:00+00:00"),
+            Some(1_792_346_400_000)
+        );
+        assert_eq!(parse_game_date("2026-10-18"), Some(1_792_281_600_000));
+        assert_eq!(parse_game_date("2026-02-30T18:00Z"), None);
+    }
+
+    #[test]
+    fn observation_storage_preserves_the_existing_string_contract() {
+        let observation = json!({"id":"","sourceId":"","url":"relative","title":"","league":null,"teams":["",""],"kickoff":null,"rawTime":"","observedAt":0,"parserVersion":1});
+        assert!(validate_payload("observation", &observation).is_ok());
+    }
+
+    #[test]
+    fn strict_feed_ownership_and_optional_game_fields_reject_unknown_or_null_values() {
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/rust-pipeline-domain.json"
+        ))
+        .unwrap();
+        let mut feed = corpus["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["operation"] == "working-match")
+            .unwrap()["input"]["feed"]
+            .clone();
+        feed["owner"]["extra"] = json!("unexpected");
+        assert!(validate_payload("working", &feed).is_err());
+        let mut game = corpus["cases"][6]["input"]["games"][0].clone();
+        game["date"] = serde_json::Value::Null;
+        assert!(validate_payload("game", &game).is_err());
     }
 }

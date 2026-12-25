@@ -5,6 +5,7 @@ import { useArgs } from 'storybook/preview-api';
 import { candidates, demoFeed, playback } from '../.storybook/fixtures';
 import { MockApi } from '../.storybook/story-runtime';
 import { BrowserProviderPlayer } from './browser-provider-player';
+import type { Playback } from '@/lib/football/shared';
 
 const meta = {
   title: 'Product components/Browser provider player', component: BrowserProviderPlayer,
@@ -28,6 +29,7 @@ export const ManualFeed: Story = {
 
 export const FinalGame: Story = {
   args: { ...ManualFeed.args, manualFeed: undefined, availableCandidates: candidates, graceEndsAt: 1 },
+  decorators:[(Story)=><MockApi kind="playback" playback={{...playback,display:{kind:'ended',reason:'final'}}}><Story /></MockApi>],
 };
 
 export const VerifiedServers: Story = {
@@ -38,16 +40,18 @@ export const VerifiedServers: Story = {
 const replacementCandidates = Array.from({length:13},(_,index)=>({
   ...candidates[0],id:`replacement-${index+1}`,label:`Replacement ${index+1}`,
 }));
-const missingSelectedPlayback = {
+const missingSelectedPlayback:Playback = {
   session:{...playback.session,candidateId:'removed-primary'},
   candidates:replacementCandidates,
+  selected:null,canSwitch:true,selectableCandidateIds:replacementCandidates.map(row=>row.id),
+  display:{kind:'checking',retryAt:Date.now()+60_000},
 };
 export const MissingSelectedCandidate: Story = {
   args:{...VerifiedServers.args,initialCandidateId:undefined,availableCandidates:replacementCandidates},
   decorators:[(Story)=><MockApi kind="playback" playback={missingSelectedPlayback}><Story /></MockApi>],
   play:async({canvasElement})=>{
     const canvas=within(canvasElement);
-    await waitFor(()=>expect(canvas.getByText('This server is no longer listed. Choose another verified server or try again.')).toBeInTheDocument());
+    await waitFor(()=>expect(canvas.getByText('Reconnecting')).toBeInTheDocument());
     await expect(canvas.getByRole('combobox',{name:'Choose listed server'})).toHaveValue('');
   },
 };
@@ -55,7 +59,7 @@ export const MissingSelectedCandidate: Story = {
 function RepairingApi({children,secondMissing=false}:{children:ReactNode;secondMissing?:boolean}) {
   useLayoutEffect(()=>{
     const original=window.fetch;
-    let current=missingSelectedPlayback;
+    let current:Playback={...missingSelectedPlayback,display:{kind:'checking',retryAt:Date.now()+100}};
     let repairs=0;
     window.fetch=(input,init)=>{
       const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
@@ -65,7 +69,8 @@ function RepairingApi({children,secondMissing=false}:{children:ReactNode;secondM
           const command:unknown=JSON.parse(init.body);
           if(command&&typeof command==='object'&&'kind' in command&&command.kind==='session') {
             repairs++;
-            current={...current,session:{...current.session,
+            const pending=secondMissing&&repairs===1;
+            current={...current,selected:pending?null:replacementCandidates[0],display:pending?{kind:'checking',retryAt:Date.now()+100}:{kind:'playing'},session:{...current.session,
               candidateId:secondMissing&&repairs===1?'removed-second':replacementCandidates[0].id,
               generation:current.session.generation+1}};
           }
@@ -103,7 +108,8 @@ export const ChangedMissingCandidateRepaired: Story = {
 function RefreshDropsSelectedApi({children}:{children:ReactNode}) {
   useLayoutEffect(()=>{
     const original=window.fetch;
-    let current={...playback,candidates:[candidates[0],...replacementCandidates]};
+    let current:Playback={...playback,candidates:[candidates[0],...replacementCandidates],
+      selectableCandidateIds:[candidates[0].id,...replacementCandidates.map(row=>row.id)]};
     let dropped=false;
     window.fetch=async(input,init)=>{
       const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
@@ -114,10 +120,10 @@ function RefreshDropsSelectedApi({children}:{children:ReactNode}) {
           if(command&&typeof command==='object'&&'kind' in command&&command.kind==='session') {
             if(!dropped) {
               dropped=true;
-              current={...current,candidates:replacementCandidates};
+              current={...current,candidates:replacementCandidates,selectableCandidateIds:replacementCandidates.map(row=>row.id)};
             } else {
               await new Promise(resolve=>setTimeout(resolve,300));
-              current={...current,session:{...current.session,candidateId:replacementCandidates[0].id,
+              current={...current,selected:replacementCandidates[0],session:{...current.session,candidateId:replacementCandidates[0].id,
                 generation:current.session.generation+1}};
             }
           }
@@ -142,6 +148,7 @@ export const SelectedCandidateLostOnRefresh: Story = {
     await userEvent.click(canvas.getByRole('button',{name:'Switch server'}));
     await waitFor(()=>expect(canvas.getByRole('combobox',{name:'Choose listed server'})).toHaveValue(''));
     await expect(canvasElement.querySelector('video')).toBe(video);
+    await userEvent.click(canvas.getByRole('button',{name:'Switch server'}));
     await waitFor(()=>expect(canvas.getByRole('combobox',{name:'Choose listed server'})).toHaveValue('replacement-1'));
   },
 };

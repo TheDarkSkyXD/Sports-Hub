@@ -18,7 +18,7 @@ export type VideoSample = {
 };
 
 const MIN_ADVANCE_MS=2000;
-const MIN_OBSERVED_MS=2000;
+export const MIN_OBSERVED_MS=2000;
 const MAX_SAMPLE_GAP_MS=6000;
 
 export function createAdvancingVideoSampler(sourceStartedAt?:number) {

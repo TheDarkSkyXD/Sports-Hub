@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const { DesktopNsisUpdater } = require('../desktop/nsis-updater.cjs');
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-async function desktop(options: { stopFailures?: readonly string[]; observerStopGate?: Promise<void>;
+async function desktop(options: { stopFailures?: readonly string[]; observerStopGate?: Promise<void>; pipelineStopFails?: boolean;
   observerStartupFails?: boolean; downloadedUpdate?: boolean; packaged?: boolean; argv?: string[]; env?: NodeJS.ProcessEnv } = {}) {
   const userData = mkdtempSync(path.join(tmpdir(), 'sunday-desktop-lifecycle-'));
   const windows: FakeWindow[] = [];
@@ -22,6 +22,7 @@ async function desktop(options: { stopFailures?: readonly string[]; observerStop
   let exited = false;
   let exitCode: number | undefined;
   let selectedServerMode: string | undefined;
+  let serverReady: () => void;
   let permissionRequest: ((contents:object,name:string,callback:(allowed:boolean)=>void,details:{isMainFrame:boolean;requestingUrl:string})=>void)|undefined;
   let releaseObserverUi=()=>{};
 
@@ -33,6 +34,7 @@ async function desktop(options: { stopFailures?: readonly string[]; observerStop
     focused = false;
     webContents = Object.assign(new EventEmitter(), {
       mainFrame: { url: '' },
+      reload: () => this.emit('reload'),
       isDestroyed: () => this.destroyed,
       setWindowOpenHandler() {},
       send() {},
@@ -99,6 +101,7 @@ async function desktop(options: { stopFailures?: readonly string[]; observerStop
   observer.stop=async()=>{releaseObserverUi();await stopObserver();};
   class FakeUpdater {
     app = app;
+    currentVersion = '1.0.10';
     autoInstallOnAppQuit = false;
     quitHandlerAdded = false;
     quitAndInstallCalled = false;
@@ -111,17 +114,19 @@ async function desktop(options: { stopFailures?: readonly string[]; observerStop
   }
   const dependency = (name: string) => {
     if (name === './closed-stdio.cjs') return {};
+    if (name === './settings-overlay.cjs') return require('../desktop/settings-overlay.cjs');
     if (name === './security.cjs') return require('../desktop/security.cjs');
     if (name === 'electron') return {
       session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler(handler:typeof permissionRequest) {permissionRequest=handler;}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {}, setDisplayMediaRequestHandler() {} }) },
       app, autoUpdater: new EventEmitter(), BrowserWindow: FakeWindow,
-      ipcMain: { handle() {} }, shell: { openExternal: async () => {} },
+      ipcMain: { handle() {}, removeHandler() {} }, shell: { openExternal: async () => {} },
       powerMonitor: new EventEmitter(), Notification: { isSupported: () => false },
     };
     if (name === './port.cjs') return { localServerPort: async () => 4132 };
-    if (name === './local-server.cjs') return { createLocalServer: ({ mode }: { mode: string }) => {
+    if (name === './local-server.cjs') return { createLocalServer: ({ mode, onReady }: { mode: string; onReady: () => void }) => {
       selectedServerMode = mode;
-      return service('server');
+      serverReady = onReady;
+      return { ...service('server'), start: async () => onReady() };
     } };
     if (name === './sportsurge-collector.cjs') return { createSportsurgeCollector: () => service('sportsurge') };
     if (name === './sportsurge-observer.cjs') return { createSportsurgeObserver: () => observer };
@@ -145,7 +150,15 @@ async function desktop(options: { stopFailures?: readonly string[]; observerStop
   boot(dependency, path.resolve('desktop'), {
     platform: 'win32', resourcesPath: userData,
     execPath: 'C:\\Programs\\Sunday Room\\Sunday Room.exe', env: options.env ?? {}, argv: options.argv ?? [],
-  }, async () => ({ ok: true }), AbortSignal, console);
+  }, async (url: string) => {
+    if (url.endsWith('/api/internal/pipeline')) {
+      assert.equal(running.has('observer'), true, 'pipeline drain must run while the observer is alive');
+      assert.equal(running.has('server'), true, 'pipeline drain needs a live local server');
+      stopAttempts.push('pipeline');
+      if (options.pipelineStopFails) throw new Error('pipeline drain failed');
+    }
+    return { ok: true };
+  }, AbortSignal, console);
   await settle();
   const window = windows[0];
   assert.ok(window, 'the production entry point opened a desktop window');
@@ -156,6 +169,7 @@ async function desktop(options: { stopFailures?: readonly string[]; observerStop
     hasExited: () => exited, exitCode: () => exitCode,
     installAttempts: () => updaters.at(-1)?.installAttempts,
     selectedServerMode: () => selectedServerMode,
+    replaceServer: () => serverReady(),
     shutdownLog: () => readFileSync(path.join(userData, 'logs', 'startup.log'), 'utf8'),
     prepareInstall: () => { assert.ok(installPreparation); return installPreparation(); },
     dispose: () => rmSync(userData, { recursive: true, force: true }),
@@ -188,6 +202,20 @@ test('local desktop defaults to compiled and preserves explicit development on W
   } finally { development.dispose(); }
 });
 
+test('a replacement development server reloads the room even if the first document loaded', async () => {
+  for (const dev of [false, true]) {
+    const room = await desktop({ packaged: false, argv: ['electron', 'desktop/main.cjs', ...(dev ? ['--dev'] : [])] });
+    try {
+      assert.equal(room.hasExited(), false);
+      assert.equal(room.window.webContents.mainFrame.url, 'http://127.0.0.1:4132');
+      let reloads = 0;
+      room.window.on('reload', () => { reloads++; });
+      room.replaceServer();
+      assert.equal(reloads, dev ? 1 : 0);
+    } finally { room.dispose(); }
+  }
+});
+
 test('closing the desktop stops its services and exits', async () => {
   const room = await desktop();
   try {
@@ -195,6 +223,27 @@ test('closing the desktop stops its services and exits', async () => {
     await settle();
     assert.equal(room.hasExited(), true);
     assert.equal(room.running.size, 0);
+  } finally { room.dispose(); }
+});
+
+test('shutdown drains the pipeline before stopping the observer and server', async () => {
+  const room = await desktop();
+  try {
+    room.window.close();
+    await settle();
+    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'streameast', 'pipeline', 'observer', 'server']);
+    assert.equal(room.hasExited(), true);
+  } finally { room.dispose(); }
+});
+
+test('a failed pipeline drain still stops the observer and server', async () => {
+  const room = await desktop({ pipelineStopFails: true });
+  try {
+    room.window.close();
+    await settle();
+    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'streameast', 'pipeline', 'observer', 'server']);
+    assert.equal(room.running.size, 0);
+    assert.equal(room.hasExited(), true);
   } finally { room.dispose(); }
 });
 
@@ -214,7 +263,7 @@ test('shutdown attempts every service and logs each failure before exiting', asy
   try {
     room.window.close();
     await settle();
-    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'observer', 'streameast', 'server']);
+    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'streameast', 'pipeline', 'observer', 'server']);
     assert.equal(room.running.has('server'), false);
     assert.equal(room.hasExited(), true);
     const log = room.shutdownLog();
@@ -230,14 +279,14 @@ test('repeated quit events share one cleanup while the observer is stopping', as
   try {
     room.window.close();
     await settle();
-    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'observer']);
+    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'streameast', 'pipeline', 'observer']);
     room.app.quit();
     room.app.emit('window-all-closed');
     assert.equal(room.hasExited(), false);
-    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'observer']);
+    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'streameast', 'pipeline', 'observer']);
     releaseObserver();
     await settle();
-    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'observer', 'streameast', 'server']);
+    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'streameast', 'pipeline', 'observer', 'server']);
     assert.equal(room.hasExited(), true);
   } finally { releaseObserver(); room.dispose(); }
 });
@@ -246,7 +295,7 @@ test('explicit install preparation rejects cleanup failure and keeps the window 
   const room = await desktop({ stopFailures: ['observer'] });
   try {
     await assert.rejects(room.prepareInstall(), /observer cleanup failed/);
-    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'observer', 'streameast', 'server']);
+    assert.deepEqual(room.stopAttempts, ['admission', 'sportsurge', 'streameast', 'pipeline', 'observer', 'server']);
     assert.equal(room.running.has('server'), false);
     assert.equal(room.window.visible, true);
     assert.equal(room.hasExited(), false);
@@ -312,12 +361,13 @@ test('permanent local server startup failure shows an error and exits after clea
   };
   const dependency = (name: string) => {
     if (name === './closed-stdio.cjs') return {};
+    if (name === './settings-overlay.cjs') return require('../desktop/settings-overlay.cjs');
     if (name === './security.cjs') return require('../desktop/security.cjs');
     if (name === 'electron') return {
       session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {}, setDisplayMediaRequestHandler() {} }) },
       app, autoUpdater: new EventEmitter(), BrowserWindow: Window,
       dialog: { showErrorBox(title: string, message: string) { events.push(`dialog: ${title}: ${message}`); } },
-      ipcMain: { handle() {} }, shell: { openExternal: async () => {} },
+      ipcMain: { handle() {}, removeHandler() {} }, shell: { openExternal: async () => {} },
       powerMonitor: new EventEmitter(), Notification: { isSupported: () => false },
     };
     if (name === './port.cjs') return { localServerPort: async () => 49300 };

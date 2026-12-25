@@ -1,32 +1,21 @@
 import {lookup} from 'node:dns/promises';
 import {Agent,request} from 'node:https';
 import {isIP} from 'node:net';
-import ipaddr from 'ipaddr.js';
+import { nativePlayback } from '../../native/collector/bridge.cjs';
 import {createBrotliDecompress,createGunzip,createInflate} from 'node:zlib';
 
 export type ContinuousRead={received:(bytes:number)=>boolean;acquire:()=>()=>void};
 const MAX_MEDIA_BYTES=64*1024*1024;
 const HEADER_WAIT_MS=10000;
 const agent=new Agent({keepAlive:true,maxFreeSockets:4,timeout:30000});
-const globalV6=ipaddr.parseCIDR('2000::/3'),specialV6=ipaddr.parseCIDR('2001::/23');
 
 export function isPublicAddress(address: string): boolean {
-  if(!isIP(address))return false;
-  const value=ipaddr.parse(address);
-  return value.range()==='unicast'&&(value.kind()==='ipv4'||value.match(globalV6)&&!value.match(specialV6));
+  return nativePlayback().isPublicAddress(address);
 }
 
-
-export function publicHttpsUrl(value: string,maxLength=2048): URL | null {
-  try {
-    const authority = /^https:\/\/([^/?#]+)/.exec(value)?.[1];
-    const url = new URL(value);
-    if (!authority || authority.toLowerCase() !== url.host || url.href.length > maxLength ||
-      url.protocol !== 'https:' || url.username || url.password || url.port && url.port !== '8443' || url.hash ||
-      url.hostname.endsWith('.') || isIP(url.hostname) || url.hostname.startsWith('[') ||
-      !url.hostname.includes('.') || /(?:^|\.)(?:localhost|local|internal)$/.test(url.hostname)) return null;
-    return url;
-  } catch { return null; }
+export function publicHttpsUrl(value: string, maxLength = 2048): URL | null {
+  const url = nativePlayback().publicPlaybackUrl(value, maxLength);
+  return url ? new URL(url) : null;
 }
 
 export async function directPublicHttpsRequest(url: URL, signal: AbortSignal, headers: Headers,

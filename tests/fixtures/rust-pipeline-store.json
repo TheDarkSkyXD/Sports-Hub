@@ -1561,7 +1561,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "in",
-          "lifecycle": "live"
+          "lifecycle": "live",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nfl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -1670,7 +1675,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nfl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -1779,7 +1789,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nfl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -1889,7 +1904,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "post",
-          "lifecycle": "final"
+          "lifecycle": "final",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nfl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -1999,7 +2019,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "unknown",
-          "lifecycle": "unknown"
+          "lifecycle": "unknown",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nfl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2107,7 +2132,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "in",
-          "lifecycle": "live"
+          "lifecycle": "live",
+          "eventRef": {
+            "provider": "espn",
+            "league": "ncaaf",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2216,7 +2246,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "ncaaf",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2325,7 +2360,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "ncaaf",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2435,7 +2475,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "post",
-          "lifecycle": "final"
+          "lifecycle": "final",
+          "eventRef": {
+            "provider": "espn",
+            "league": "ncaaf",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2545,7 +2590,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "unknown",
-          "lifecycle": "unknown"
+          "lifecycle": "unknown",
+          "eventRef": {
+            "provider": "espn",
+            "league": "ncaaf",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2652,7 +2702,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "in",
-          "lifecycle": "live"
+          "lifecycle": "live",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2760,7 +2815,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2868,7 +2928,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -2977,7 +3042,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "post",
-          "lifecycle": "final"
+          "lifecycle": "final",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3086,7 +3156,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "unknown",
-          "lifecycle": "unknown"
+          "lifecycle": "unknown",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3193,7 +3268,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "in",
-          "lifecycle": "live"
+          "lifecycle": "live",
+          "eventRef": {
+            "provider": "espn",
+            "league": "wnba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3301,7 +3381,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "wnba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3409,7 +3494,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "wnba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3518,7 +3608,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "post",
-          "lifecycle": "final"
+          "lifecycle": "final",
+          "eventRef": {
+            "provider": "espn",
+            "league": "wnba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3627,7 +3722,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "unknown",
-          "lifecycle": "unknown"
+          "lifecycle": "unknown",
+          "eventRef": {
+            "provider": "espn",
+            "league": "wnba",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3734,7 +3834,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "in",
-          "lifecycle": "live"
+          "lifecycle": "live",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nhl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3842,7 +3947,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nhl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -3950,7 +4060,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nhl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4059,7 +4174,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "post",
-          "lifecycle": "final"
+          "lifecycle": "final",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nhl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4168,7 +4288,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "unknown",
-          "lifecycle": "unknown"
+          "lifecycle": "unknown",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nhl",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4275,7 +4400,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "in",
-          "lifecycle": "live"
+          "lifecycle": "live",
+          "eventRef": {
+            "provider": "espn",
+            "league": "mlb",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4383,7 +4513,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "mlb",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4491,7 +4626,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "mlb",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4600,7 +4740,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "post",
-          "lifecycle": "final"
+          "lifecycle": "final",
+          "eventRef": {
+            "provider": "espn",
+            "league": "mlb",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4709,7 +4854,12 @@
           "venue": "Stadium",
           "broadcast": "ESPN / ABC",
           "status": "unknown",
-          "lifecycle": "unknown"
+          "lifecycle": "unknown",
+          "eventRef": {
+            "provider": "espn",
+            "league": "mlb",
+            "id": "9"
+          }
         }
       ]
     },
@@ -4771,7 +4921,17 @@
           "detail": "Scheduled",
           "broadcast": "ESPN",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "f1",
+            "id": "88"
+          },
+          "sessionRef": {
+            "provider": "espn",
+            "league": "f1",
+            "id": "99"
+          }
         }
       ]
     },
@@ -4833,7 +4993,17 @@
           "detail": "Scheduled",
           "broadcast": "ESPN",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nascar-cup",
+            "id": "88"
+          },
+          "sessionRef": {
+            "provider": "espn",
+            "league": "nascar-cup",
+            "id": "99"
+          }
         }
       ]
     },
@@ -4895,7 +5065,17 @@
           "detail": "Scheduled",
           "broadcast": "ESPN",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "nascar-truck",
+            "id": "88"
+          },
+          "sessionRef": {
+            "provider": "espn",
+            "league": "nascar-truck",
+            "id": "99"
+          }
         }
       ]
     },
@@ -4934,7 +5114,12 @@
           },
           "detail": "Scheduled",
           "status": "pre",
-          "lifecycle": "scheduled"
+          "lifecycle": "scheduled",
+          "eventRef": {
+            "provider": "espn",
+            "league": "ufc",
+            "id": "123"
+          }
         }
       ]
     }

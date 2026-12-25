@@ -4,10 +4,11 @@ import { SCHEDULES, createFixtureSchedule } from '../lib/football/adapters/sched
 import {enqueueSchedule} from './schedule-fixture.ts';
 import { SOURCES, compatiblePlayers, enrichObservation, parseListings, tvappPlayers } from '../lib/football/adapters/sources.ts';
 import { matchObservation } from '../lib/football/domain/matching.ts';
-import { BoardSchema, CandidateLocatorSchema } from '../lib/football/shared.ts';
+import { BoardSchema, CandidateLocatorSchema, type Game } from '../lib/football/shared.ts';
 import { validEventPagePair } from '../lib/playback/providers/event-page-policy.ts';
 import { tvappProvider } from '../lib/playback/providers/tvapp.ts';
-import { parseScoreboard, validGameId } from '../lib/sunday.ts';
+import { validGameId } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 
 const now=Date.parse('2026-10-08T21:00:00Z');
 const espnTime=Date.parse('2026-10-09T00:00:00Z');
@@ -19,7 +20,8 @@ const scoreboard=(id:string,date:number)=>({events:[{
     {homeAway:'home',team:{id:'4',displayName:'Chicago White Sox',shortDisplayName:'White Sox',abbreviation:'CHW'}},
   ]}],
 }]});
-const game=parseScoreboard(scoreboard('401907993',espnTime),'mlb')[0];
+const game:Game={...parseScoreboard(scoreboard('401907993',espnTime),'mlb')[0],
+  eventRef:{provider:'espn',league:'mlb',id:'401907993'}};
 const source=(id:string)=>{
   const row=SOURCES.find(item=>item.id===id);
   assert.ok(row);
@@ -117,19 +119,16 @@ test('MLB pages use verified routes and reject stale dated Buffstream rows',()=>
 });
 
 test('MLB TVApp player keeps its baseball catalog identity through playback',async()=>{
-  const match={id:'ppv-cleveland-guardians-vs-chicago-white-sox',title:'Cleveland Guardians vs Chicago White Sox',
-    category:'baseball',date:now,sources:[{source:'admin',id:'ppv-cleveland-guardians-vs-chicago-white-sox'}]};
+  const match={id:'31980',title:'Cleveland Guardians vs Chicago White Sox',
+    category:'baseball',date:now,sources:[{source:'ultra',id:'31980'}]};
   const observation=parseListings(source('tvapp-mlb'),JSON.stringify([match]),now).observations[0];
   const watch=observation.url;
   const page=`<link rel="canonical" href="${watch}"><meta property="og:url" content="${watch}"><meta property="og:title" content="${match.title} - Live Stream Free in HD | TheTVApp"><meta name="description" content="Watch ${match.title} live stream free in HD on TheTVApp."><div id="player-frame"></div>`;
-  const ref=match.sources[0];
-  const stream={id:ref.id,source:ref.source,streamNo:1,language:'English',hd:true,
-    embedUrl:`https://embed.st/embed/${ref.source}/${ref.id}/1`};
   const requested:string[]=[];
-  const read=async(url:string)=>{requested.push(url);return JSON.stringify(url.endsWith('/matches/sport/baseball')?[match]:[stream]);};
+  const read=async(url:string)=>{requested.push(url);return JSON.stringify([match]);};
   const players=await tvappPlayers(game.id,observation,page,new AbortController().signal,read);
   assert.equal(players.length,1);
-  assert.deepEqual(requested,[source('tvapp-mlb').url,`https://api-backups.handleapi.win/streams/${ref.source}/${ref.id}`]);
+  assert.deepEqual(requested,[source('tvapp-mlb').url]);
   const locator=players[0].locator;
   assert.equal(locator.provider,'tvapp');
   if(locator.provider!=='tvapp')return;
@@ -138,11 +137,10 @@ test('MLB TVApp player keeps its baseball catalog identity through playback',asy
     resolve(){return null;}},close(){}};
   const provider=tvappProvider(async address=>{
     requested.push(address.href);
-    return new Response(JSON.stringify(address.href.endsWith('/matches/sport/baseball')?[match]:[stream]),
-      {headers:{'content-type':'application/json'}});
-  },async destination=>{assert.equal(destination.href,stream.embedUrl);return playback;});
+    return new Response(JSON.stringify([match]),{headers:{'content-type':'application/json'}});
+  },async destination=>{assert.equal(destination.href,'https://tvapp1.pk/watch/31980');return playback;});
   await provider.open(locator,new AbortController().signal,'probe');
-  assert.deepEqual(requested.slice(2),requested.slice(0,2));
+  assert.deepEqual(requested,[source('tvapp-mlb').url,source('tvapp-mlb').url]);
 });
 
 test('same-team MLB doubleheaders stay ambiguous when source time fits both games',()=>{

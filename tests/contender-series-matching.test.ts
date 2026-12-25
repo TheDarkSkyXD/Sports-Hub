@@ -9,7 +9,7 @@ const game=GameSchema.parse({id:'ufc-600060741',league:'ufc',
   name:"Dana White's Contender Series: Season 10, Week 10",date:new Date(kickoff).toISOString(),
   combat:{eventId:'600060741'},status:'pre',lifecycle:'scheduled',detail:'Scheduled'});
 function observation(title:string,start:number|null=kickoff):Observation {
-  return {id:'streamed:contender-series',sourceId:'streamed',url:'https://streamed.st/watch/contender-series',
+  return {id:'livesportpro:contender-series',sourceId:'livesportpro',url:'https://api.kultsport.com/api/matches/all#contender-series',
     title,league:'ufc',teams:null,kickoff:start,rawTime:start===null?'':new Date(start).toISOString(),
     observedAt:now,parserVersion:1};
 }

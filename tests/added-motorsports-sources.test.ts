@@ -15,7 +15,7 @@ const game:Game={id:'nascar-cup-202610110021',league:'nascar-cup',name:'NASCAR C
 test('new Buffstreams and Methstreams catalogs collect their published NASCAR race through the motorsports adapter',()=>{
   const html=`<section class="lg" id="g-lg-nascar-premier-20261011"><a class="ev ev-plain" href="/event/${slug}"
     title="${title}" data-start="1791745200"><span class="ev-t">${title}</span></a></section>`;
-  for(const [id,host] of [['buffstreams-f1','buffstreams.ch'],['methstreams-vg-f1','methstreams.vg']]){
+  for(const [id,host] of [['buffstreams-f1','buffstreams.tips'],['methstreams-vg-f1','methstreams.st']]){
     const source=SOURCE_REGISTRY.find(source=>source.id===id);
     assert.ok(source,id);
     assert.equal(source.family,'motorsports');
@@ -28,7 +28,7 @@ test('new Buffstreams and Methstreams catalogs collect their published NASCAR ra
 });
 
 test('new motorsport discovery routes admit the published category and event without other site pages',()=>{
-  for(const host of ['buffstreams.ch','methstreams.vg']){
+  for(const host of ['buffstreams.ch','buffstreams.tips','methstreams.vg']){
     for(const url of [`https://${host}/F1`,`https://${host}/event/${slug}`])assert.equal(allowedDiscoveryUrl(url),true,url);
     for(const url of [`https://${host}/login`,`https://${host}/F1?other=1`,`https://${host}/event/${slug}#player`,
       `https://${host}/event/${slug}?other=1`,`https://${host}/event/${slug}/hotel/1`])assert.equal(allowedDiscoveryUrl(url),false,url);
@@ -45,7 +45,7 @@ test('FoxTrend inventory retains its published Foxiy event under the requested c
     streameastCatalog:{current:null,lastComplete:null,previous:null}}).sources[0];
   assert.equal(inventory.links.length,1);
   assert.equal(inventory.links[0].gameId,game.id);
-  assert.deepEqual(inventory.scopes.find(scope=>scope.league==='nascar-cup')?.publicUrls,['https://foxtrend.app/Motor-Sports']);
+  assert.deepEqual(inventory.scopes.find(scope=>scope.league==='nascar-cup')?.publicUrls,['https://foxtrend.fyi/F1']);
 });
 
 test('new timed catalogs retain their verified event date when a detail page contains an unrelated time',()=>{

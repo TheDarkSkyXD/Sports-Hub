@@ -13,7 +13,7 @@ export function proxy(request: NextRequest) {
     // CSP cannot match IPv6 host literals used by manual loopback feeds.
     `connect-src 'self' https: http:${development ? ' ws://127.0.0.1:* ws://localhost:*' : ''}`,
     "worker-src 'self' blob:",
-    "media-src 'self' blob: https: http:",
+    "media-src 'self' blob: data: https: http:",
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'none'",

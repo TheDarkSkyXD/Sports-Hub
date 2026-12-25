@@ -42,6 +42,14 @@ test('source identity changes for edits, additions, and removals', async t => {
   assert.equal(await sourceIdentity(root), edited);
 });
 
+test('changing the request proxy invalidates the desktop build identity', async t => {
+  const root = await fixture(t);
+  await file(root, 'proxy.ts', "media-src 'self' blob:");
+  const first = await sourceIdentity(root);
+  await file(root, 'proxy.ts', "media-src 'self' blob: data:");
+  assert.notEqual(await sourceIdentity(root), first);
+});
+
 test('a completed standalone is reused only while its payload and source match', async t => {
   const root = await fixture(t);
   const distDir = buildDirectory('abcd');

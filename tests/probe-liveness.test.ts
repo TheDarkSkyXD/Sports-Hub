@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {mock,test} from 'node:test';
 import {createFootballCoordinator} from '../lib/football/runtime/composition.ts';
+import {FootballStore} from '../lib/football/adapters/store.ts';
 import type {CandidateProbeResult,FootballDependencies} from '../lib/football/domain/ports.ts';
 import type {Game,Observation} from '../lib/football/shared.ts';
 import {createProbeResources,probeObserverLease} from '../lib/playback/probe-capacity.ts';
@@ -33,7 +34,7 @@ function fixture(count:number,probe:FootballDependencies['probeCandidate']) {
     compatiblePlayers:gameId=>[{id:`server-${gameId}`,label:'Server',locator:{provider:'gooz',playerId:gameId}}],
     probeCandidate:probe,
   });
-  return {coordinator,games,setClock:(value:number)=>{clock=value;},cleanup:()=>rmSync(directory,{recursive:true,force:true})};
+  return {coordinator,games,path:join(directory,'state.sqlite'),setClock:(value:number)=>{clock=value;},cleanup:()=>rmSync(directory,{recursive:true,force:true})};
 }
 async function until(read:()=>Promise<boolean>|boolean,message:string):Promise<void> {
   for(let index=0;index<150;index++){
@@ -111,9 +112,13 @@ for(const reactsToAbort of [false,true])test(reactsToAbort ?
   }
 });
 
-test('stop settles after abort even when a provider never answers',async()=>{
-  const gate=hold();let started=false;
-  const run=fixture(1,async()=>{started=true;return gate.promise;});
+test('stop retains cancelled work until cleanup acknowledges and discards its late proof',async()=>{
+  const gate=hold();let started=false,aborted=false;
+  const run=fixture(1,async(_locator,signal)=>{
+    started=true;
+    signal.addEventListener('abort',()=>{aborted=true;},{once:true});
+    return gate.promise;
+  });
   let stopping:Promise<void>|undefined;
   try {
     await run.coordinator.refresh(true);
@@ -121,7 +126,14 @@ test('stop settles after abort even when a provider never answers',async()=>{
     stopping=run.coordinator.stop();
     let settled=false;
     void stopping.then(()=>{settled=true;});
-    await until(()=>settled,'stop should settle without the provider answering');
+    await until(()=>aborted,'stop must request cancellation');
+    for(let turn=0;turn<20;turn++)await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(settled,false,'Stop retains ownership until the adapter finishes cleanup');
+    gate.release({kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}});
+    await until(()=>settled,'stop should settle after cleanup acknowledges');
+    const store=new FootballStore(run.path);
+    try{assert.deepEqual(store.workingFeeds(),[],'Late proof from cancelled work cannot survive stop');}
+    finally{store.close();}
   } finally {
     gate.release({kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}});
     await (stopping??run.coordinator.stop());run.cleanup();

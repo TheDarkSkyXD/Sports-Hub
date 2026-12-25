@@ -121,6 +121,11 @@
     "venue": "Galaxy Stadium",
     "broadcast": "Fox",
     "status": "in",
-    "lifecycle": "live"
+    "lifecycle": "live",
+    "eventRef": {
+      "provider": "espn",
+      "league": "ncaaf",
+      "id": "401856828"
+    }
   }
 }

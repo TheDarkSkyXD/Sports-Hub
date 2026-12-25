@@ -4,9 +4,9 @@ import {useEffect,useRef,useState,type ComponentProps} from 'react';
 import {AlertCircle,LoaderCircle} from 'lucide-react';
 import {GamePlayer} from './game-player';
 import {monitorPlayerLayout} from './player-layout-monitor';
-import {readPresentation,type PresentationResult} from '@/lib/playback/presentation';
+import {readPresentation,schedulePlayerStart,type PresentationResult} from '@/lib/playback/presentation';
 import {PlayerStateSchema,PlayerUiActionSchema,type PlayerLayout,type PlayerPresentation,type QualitySelection} from '@/lib/desktop-player';
-import {chooseDefaultLevel} from '@/lib/playback-quality';
+import {chooseDefaultLevel,chooseVerificationLevel} from '@/lib/playback-quality';
 import type {MediaTimings} from '@/lib/football/shared';
 
 type Props=ComponentProps<typeof GamePlayer>;
@@ -24,7 +24,7 @@ function ResolvedPlayer(props:Props){
   const activateFallback=useRef<(url:string)=>void>(()=>{});
   const callbacks=useRef(props);
   useEffect(()=>{callbacks.current=props;},[props]);
-  useEffect(()=>{
+  useEffect(()=>schedulePlayerStart(()=>{
     started.current=performance.now();
     decoded.current=false;fallbackClaimed.current=false;
     const controller=new AbortController();
@@ -40,7 +40,7 @@ function ResolvedPlayer(props:Props){
         setRemaining(Math.floor(budget));setFallback(isFallback);setResult(next);return;
       }
       setResult(next);
-      if(next.kind==='deferred')callbacks.current.onDeferred?.(props.feed.url,next.reason,{phase:next.phase,retryAfterMs:next.retryAfterMs});
+      if(next.kind==='deferred')callbacks.current.onDeferred?.(props.feed.url,next.reason,{phase:next.phase,retryAfterMs:next.retryAfterMs,timings:next.timings});
       else callbacks.current.onFatal?.(props.feed.url,next.reason??'upstream',next.phase??'resolution');
     };
     const wait=(delay:number)=>new Promise<void>(resolve=>{
@@ -81,7 +81,7 @@ function ResolvedPlayer(props:Props){
     };
     void load(url,startupDeadline,false);
     return()=>{controller.abort();activateFallback.current=()=>{};};
-  },[props.feed.url,props.purpose,total]);
+  }),[props.feed.url,props.purpose,total]);
   if(result.kind==='deferred'||result.kind==='unavailable')return <div className="player-message"><AlertCircle/><strong>{result.kind==='deferred'?(props.purpose==='verification'?'Feed is still being checked':'Connection delayed'):"Feed couldn't play"}</strong><button className="button" onClick={()=>props.onRetry?.(props.feed.url)}>Try again</button></div>;
   if(result.kind==='loading')return <div className="player-message"><LoaderCircle className="spin"/><span>Connecting to your feed…</span></div>;
   const presentation=result.presentation;
@@ -95,7 +95,7 @@ function ResolvedPlayer(props:Props){
     noProgressTimeoutMs={fallbackUrl?Math.min(12000,remaining/2):undefined}
     onDecoded={(_url,proof,mediaTimings)=>{decoded.current=true;props.onDecoded?.(props.feed.url,proof,{...timings,...mediaTimings,path:presentation.kind});}}
     onFatal={(_url,reason,phase)=>{if(fallbackUrl)activateFallback.current(fallbackUrl);else props.onFatal?.(props.feed.url,reason,phase);}}
-    onDeferred={(_url,reason,details)=>{if(fallbackUrl&&(reason==='upstream'||reason==='unverified'))activateFallback.current(fallbackUrl);else props.onDeferred?.(props.feed.url,reason,details);}}
+    onDeferred={(_url,reason,details)=>{if(fallbackUrl&&(reason==='upstream'||reason==='unverified'||reason==='timeout'))activateFallback.current(fallbackUrl);else props.onDeferred?.(props.feed.url,reason,details);}}
     onRetry={()=>props.onRetry?.(props.feed.url)} onEnded={()=>props.onEnded?.(props.feed.url)}/>;
 }
 
@@ -109,19 +109,21 @@ function IsolatedPlayer(props:Props&{capability:string;timings:MediaTimings}){
   const [presentation,setPresentation]=useState<PlayerPresentation>();
   const observed=useRef<PlayerPresentation>(undefined);
   const manualQuality=useRef(false),appliedDefault=useRef('');
-  useEffect(()=>{manualQuality.current=false;appliedDefault.current='';},[props.defaultQuality]);
+  useEffect(()=>{manualQuality.current=false;appliedDefault.current='';},[props.defaultQuality,props.purpose]);
   const quality=presentation?.quality;
   useEffect(()=>{
     if(quality?.kind!=='selectable'||manualQuality.current)return;
-    const signature=JSON.stringify([props.defaultQuality,quality.options]);
+    const signature=JSON.stringify([props.defaultQuality,props.purpose,quality.options]);
     if(appliedDefault.current===signature)return;
-    const index=chooseDefaultLevel({preference:props.defaultQuality,levels:quality.options.map((level,index)=>({index,height:level.height??0,bitrate:level.bitrate??0}))});
+    const levels=quality.options.map((level,index)=>({index,height:level.height??0,bitrate:level.bitrate??0}));
+    const index=props.purpose==='verification'?chooseVerificationLevel(levels):
+      chooseDefaultLevel({preference:props.defaultQuality,levels});
     const option=quality.options[index];
     const selection:QualitySelection=option?{kind:'level',id:option.id}:{kind:'auto'};
     if(selection.kind==='auto'&&!quality.automatic)return;
     appliedDefault.current=signature;
     void window.sundayPlayer?.control({capability,command:{kind:'set-quality',selection}}).catch(()=>{});
-  },[capability,props.defaultQuality,quality]);
+  },[capability,props.defaultQuality,props.purpose,quality]);
   useEffect(()=>{
     if(!props.focused&&document.fullscreenElement===shell.current)void document.exitFullscreen().catch(()=>{});
   },[props.focused]);
@@ -148,14 +150,14 @@ function IsolatedPlayer(props:Props&{capability:string;timings:MediaTimings}){
     window.addEventListener('sunday-player-controls-action',handle);
     return()=>window.removeEventListener('sunday-player-controls-action',handle);
   },[capability]);
-  useEffect(()=>{
+  useEffect(()=>schedulePlayerStart(()=>{
     const bridge=window.sundayPlayer;
-    let active=true,proved=false,ended=false,mounted=false,released=false,last='';
+    let active=true,proved=false,ended=false,released=false,last='';
     const release=()=>{if(released)return;released=true;void bridge?.release({capability}).catch(()=>{});};
-    const fail=(reason:'upstream'|'playback'='playback')=>{
+    const fail=(reason:'upstream'|'timeout'|'playback'='playback')=>{
       if(!active||ended)return;ended=true;release();setFailed(true);
-      if(reason==='upstream'){
-        setDeferred(true);callbacks.current.onDeferred?.(callbacks.current.feed.url,'upstream',{phase:'decode',retryAfterMs:30000});
+      if(reason!=='playback'){
+        setDeferred(true);callbacks.current.onDeferred?.(callbacks.current.feed.url,reason,{phase:'decode',retryAfterMs:30000});
       }else callbacks.current.onFatal?.(callbacks.current.feed.url,'playback','decode');
     };
     if(!bridge){queueMicrotask(fail);return()=>{active=false;};}
@@ -177,11 +179,14 @@ function IsolatedPlayer(props:Props&{capability:string;timings:MediaTimings}){
         else if(action.kind==='set-volume')callbacks.current.onVolumeChange(action.volume);
         else if(action.kind==='focus-player')callbacks.current.onFocus?.();
       }
-      else if(parsed.data.kind==='failed')fail(parsed.data.reason);
-      else if(parsed.data.kind==='ended')fail('upstream');
+      else if(parsed.data.kind==='failed'){
+        if(parsed.data.released)released=true;
+        fail(parsed.data.reason);
+      }
+      else if(parsed.data.kind==='ended'){released=true;fail('upstream');}
     });
     const sync=(overlay:boolean)=>{
-      if(!active||ended||!mounted||!slot.current)return;
+      if(!active||ended||!slot.current)return;
       const rect=slot.current.getBoundingClientRect(),current=callbacks.current;
       const covered=[
         [rect.left+1,rect.top+1],[rect.right-1,rect.top+1],[rect.left+1,rect.bottom-1],[rect.right-1,rect.bottom-1],
@@ -196,17 +201,18 @@ function IsolatedPlayer(props:Props&{capability:string;timings:MediaTimings}){
       void bridge.update(layout).catch(()=>fail('upstream'));
     };
     const monitor=slot.current?monitorPlayerLayout(slot.current,sync):null;
+    sync(document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')!==null);
     void bridge.mount({capability}).then(result=>{
       if(!active||ended){release();return;}
       if(result.kind==='capacity'){ended=true;release();setDeferred(true);setFailed(true);callbacks.current.onDeferred?.(callbacks.current.feed.url,'capacity',{phase:'activation',retryAfterMs:2000});return;}
-      mounted=true;monitor?.schedule();
+      monitor?.schedule();
     },()=>fail('upstream'));
-    const timer=setTimeout(()=>{if(!proved)fail();},props.startupTimeoutMs??20000);
+    const timer=setTimeout(()=>{if(!proved)fail('timeout');},props.startupTimeoutMs??20000);
     return()=>{
       active=false;clearTimeout(timer);unsubscribe();monitor?.dispose();
       release();
     };
-  },[capability,props.startupTimeoutMs]);
+  }),[capability,props.startupTimeoutMs]);
   return <div ref={shell} className="native-player isolated-player">
     <div ref={slot} className="isolated-player-slot" aria-label={props.feed.label}>
       {!ready&&!failed&&<div className="player-message" style={{pointerEvents:'none'}}><LoaderCircle className="spin"/><span>Connecting to your feed…</span></div>}

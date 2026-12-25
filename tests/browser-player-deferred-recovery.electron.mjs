@@ -47,8 +47,8 @@ async function verify(root,directory){
   }
   async function runScenario(kind){
     const own=session.fromPartition('deferred-recovery-'+kind+'-'+randomUUID()),origin='http://127.0.0.1:9000';
-    const sessionId=randomUUID(),gameId=kind==='revoked'?'nascar-cup-202610180053':kind+'-game',failures=[],evidence=[];
-    let generation=0,candidateId=kind!=='capacity'?'failed-feed':'capacity-feed',retryAt=null,recoveryPolls=0,earlyRetry=false,recoveryUI=null,interrupted=false;
+    const sessionId=randomUUID(),gameId=kind==='revoked'?'nascar-cup-202610180053':kind+'-game',failures=[],deferrals=[],evidence=[];
+    let generation=0,candidateId=kind!=='capacity'?'failed-feed':'capacity-feed',retryAt=null,recoveryPolls=0,recoveryUI=null,interrupted=false;
     const playable={kind:'playable',checkedAt:Date.now(),proof};
     const candidates=kind!=='capacity'?[
     {
@@ -56,7 +56,9 @@ async function verify(root,directory){
     },{
       id:'verified-alternative',gameId,label:'Streamcenter',sourceIds:['sportsurge-v2'],observedAt:Date.now(),availability:playable,
     }]:[{id:'capacity-feed',gameId,label:'Busy local player',sourceIds:['streameast'],observedAt:Date.now(),availability:playable}];
-    const playback=()=>({session:{id:sessionId,gameId,candidateId,generation,state:'active',graceEndsAt:null},candidates});
+    const playback=()=>({session:{id:sessionId,gameId,candidateId,generation,state:'active',graceEndsAt:null},
+      candidates,canSwitch:candidates.length>1,selected:candidates.find(candidate=>candidate.id===candidateId)??null,
+      selectableCandidateIds:candidates.map(candidate=>candidate.id),display:retryAt===null?{kind:'playing'}:{kind:'checking',retryAt}});
     own.protocol.handle('http',async request=>{
       const url=new URL(request.url);
       if(url.pathname===`/${gameId}`)return new Response(`<!doctype html><style>${styles}</style><style>body{margin:0;background:#181a20;color:white;font:16px sans-serif}.provider-player,.provider-surface,.native-player{height:420px;width:760px;position:relative}video{height:100%;width:100%}.player-message{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:12px}</style><div id="root"></div><script src="/fixture.js"></script>`,{headers:{'content-type':'text/html'}});
@@ -65,26 +67,28 @@ async function verify(root,directory){
       if(url.pathname==='/api/playback'&&request.method==='PATCH'){
         const body=await request.json();
         if(body.kind==='playback-evidence'){evidence.push(body);return Response.json({kind:'ok'});}
+        if(body.deferred){
+          deferrals.push({candidateId,generation:body.generation,reason:body.deferred.reason});
+          retryAt??=Date.now()+1200;
+          return Response.json(playback());
+        }
         if(body.failure){
           failures.push({candidateId:body.candidateId??candidateId,generation:body.generation});
-          if(kind==='upstream'&&failures.length>=2){
-            retryAt=Date.now()+1200;
-            return Response.json({error:'Checking the next available stream.',retryAfter:retryAt},{status:503});
-          }
           generation++;
           if(kind==='revoked'||kind==='direct')candidateId='verified-alternative';
         }
         if(retryAt!==null){
-          earlyRetry ||= Date.now()<retryAt;recoveryPolls++;
-          if(recoveryPolls===1){retryAt=Date.now()+400;return Response.json({error:'Checking the next available stream.',retryAfter:retryAt},{status:503});}
-          retryAt=null;generation++;candidateId='verified-alternative';
+          if(Date.now()<retryAt)return Response.json(playback());
+          recoveryPolls++;
+          retryAt=null;generation++;
+          if(kind==='upstream'&&deferrals.length>=2||kind==='revoked')candidateId='verified-alternative';
         }
         return Response.json(playback());
       }
       if(url.pathname==='/api/playback'&&request.method==='DELETE')return Response.json({kind:'ok'});
       if(url.pathname.endsWith('/presentation')){
         const selected=url.searchParams.get('candidate');
-        if(selected==='verified-alternative'||kind==='direct')return Response.json({kind:'progressive',url:'/api/stream/media/'+'a'.repeat(48)});
+        if(selected==='verified-alternative'||kind==='direct'||kind==='capacity'&&generation>0)return Response.json({kind:'progressive',url:'/api/stream/media/'+'a'.repeat(48)});
         if(selected==='capacity-feed')return Response.json({kind:'isolated-embed',capability:capabilities.capacity});
         if(kind==='revoked')return Response.json({kind:'isolated-embed',capability:capabilities.revoked});
         return Response.json({kind:'isolated-embed',capability:generation===0?capabilities.first:capabilities.second});
@@ -105,12 +109,12 @@ async function verify(root,directory){
             video.pause();
           })()`);
         }
-        if(kind==='capacity'&&await host.webContents.executeJavaScript(`document.querySelector('.player-message strong')?.textContent==='Connection delayed'`))break;
-        if(retryAt!==null)recoveryUI=await host.webContents.executeJavaScript(`({label:document.querySelector('.player-message strong')?.textContent,manualPrompt:[...document.querySelectorAll('.player-message button')].some(button=>button.textContent.includes('Try again'))})`);
+        if(kind==='capacity'&&evidence.length)break;
+        if(retryAt!==null)recoveryUI=await host.webContents.executeJavaScript(`(()=>{const message=document.querySelector('.player-message');return {label:message?.querySelector('strong')?.textContent,cursor:message?getComputedStyle(message).cursor:null,manualPrompt:[...document.querySelectorAll('.player-message button')].some(button=>button.textContent.includes('Try again'))};})()`);
         await wait(100);
       }
       await wait(300);
-      return {failures,evidence,selected:candidateId,generation,recovery:{polls:recoveryPolls,earlyRetry,...recoveryUI},
+      return {failures,deferrals,evidence,selected:candidateId,generation,recovery:{polls:recoveryPolls,...recoveryUI},
         ...(kind==='direct'?{interrupted,player:await host.webContents.executeJavaScript(`(()=>{const video=document.querySelector('video');return {playing:!!video&&!video.paused&&video.currentTime>0,gesture:!!document.querySelector('.gesture'),focused:!!document.querySelector('.player-focused')};})()`)}:{}),
         label:await host.webContents.executeJavaScript(`document.querySelector('.player-message strong')?.textContent??null`),
         cursor:await host.webContents.executeJavaScript(`(()=>{const message=document.querySelector('.player-message');return message?getComputedStyle(message).cursor:null})()`)};
@@ -163,14 +167,16 @@ try{
   assert.deepEqual(result.direct.evidence.map(value=>value.candidateId),['failed-feed','verified-alternative']);
   assert.deepEqual(result.direct.player,{playing:true,gesture:false,focused:false},'The recovered unfocused stream must advance without a Play prompt');
   assert.equal(result.revoked.selected,'verified-alternative','A previously decoded native view that ends must recover instead of staying black');
-  assert.deepEqual(result.revoked.failures,[{candidateId:'failed-feed',generation:0}]);
+  assert.deepEqual(result.revoked.failures,[]);
+  assert.deepEqual(result.revoked.deferrals,[{candidateId:'failed-feed',generation:0,reason:'upstream'}]);
   assert.deepEqual(result.revoked.evidence.map(value=>value.candidateId),['failed-feed','verified-alternative']);
-  assert.equal(result.capacity.cursor,'auto','Recovery messages must keep the pointer visible');
-  assert.deepEqual(result.upstream.recovery,{polls:2,earlyRetry:false,label:'Reconnecting',manualPrompt:false},
+  assert.equal(result.capacity.recovery.cursor,'auto','Recovery messages must keep the pointer visible');
+  assert.deepEqual(result.upstream.recovery,{polls:2,label:'Reconnecting',cursor:'auto',manualPrompt:false},
     'Interrupted streams must show automatic recovery and retry at each server deadline without a click');
-  assert.deepEqual(result.upstream.failures,[
-    {candidateId:'failed-feed',generation:0},
-    {candidateId:'failed-feed',generation:1},
+  assert.deepEqual(result.upstream.failures,[]);
+  assert.deepEqual(result.upstream.deferrals,[
+    {candidateId:'failed-feed',generation:0,reason:'upstream'},
+    {candidateId:'failed-feed',generation:1,reason:'upstream'},
   ]);
   assert.equal(result.upstream.selected,'verified-alternative');
   assert.equal(result.upstream.generation,2);
@@ -179,6 +185,8 @@ try{
   assert.deepEqual(result.nativeStates,['first','stale-first','second','ended'],
     'The stale generation 0 native failure must be delivered without creating another session failure');
   assert.deepEqual(result.capacity.failures,[],'Local player capacity must not mark the feed unavailable');
-  assert.equal(result.capacity.generation,0,'Local player capacity must not churn the playback generation');
-  assert.equal(result.capacity.label,'Connection delayed');
+  assert.equal(result.capacity.generation,1,'Capacity recovery reconnects once when its deadline arrives');
+  assert.equal(result.capacity.selected,'capacity-feed','Capacity recovery preserves the selected feed');
+  assert.deepEqual(result.capacity.deferrals,[{candidateId:'capacity-feed',generation:0,reason:'capacity'}]);
+  assert.deepEqual(result.capacity.evidence.map(value=>value.candidateId),['capacity-feed']);
 }finally{socket.close();}

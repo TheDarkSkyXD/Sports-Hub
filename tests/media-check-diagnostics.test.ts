@@ -34,7 +34,7 @@ test('decoded-video failures keep their reported cause through the checker and s
     }
     const waiting=CandidateSummarySchema.parse({id:'one',gameId:'1',label:'One',sourceIds:['fixture'],observedAt:0,
       availability:{kind:'checking',progress:{kind:'deferred',since:1000,retryAt:3000,reason:'capacity',phase:'capture',retryAfterMs:2000}}});
-    assert.equal(candidateEvidence(waiting,1000),'Waiting for a playback check · Retrying in 2s');
+    assert.equal(candidateEvidence(waiting,1000),'Waiting for a playback check · Retry eligible in 2s');
     for(const [reason,label] of [['blocked','Source denied media access'],['not-found','Source media not found'],
       ['invalid-media','No valid video returned'],['timeout','Media check timed out']]){
       report={kind:'unavailable',reason};
@@ -42,7 +42,7 @@ test('decoded-video failures keep their reported cause through the checker and s
       assert.deepEqual(result,{kind:'unavailable',reason,phase:'replay'});
       const candidate=CandidateSummarySchema.parse({id:'one',gameId:'1',label:'One',sourceIds:['fixture'],observedAt:0,
         availability:{...result,checkedAt:1000,retryAt:301000}});
-      assert.equal(candidateEvidence(candidate,1000),`${label} · Waiting 5m 0s for next check`);
+      assert.equal(candidateEvidence(candidate,1000),`${label} · Retry eligible in 5m 0s`);
     }
     report={kind:'unavailable'};
     assert.deepEqual(await configuredProbeCandidate({provider:'gooz',playerId:'1'},new AbortController().signal,()=>{},target),

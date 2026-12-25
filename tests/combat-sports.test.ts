@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseListings,SOURCES} from '../lib/football/adapters/sources.ts';
+import {compatiblePlayers,parseListings,SOURCES} from '../lib/football/adapters/sources.ts';
 import {createFixtureSchedule,SCHEDULES} from '../lib/football/adapters/schedule.ts';
 import {enqueueListings} from './schedule-fixture.ts';
 import {createSourceEventMatcher,matchObservation} from '../lib/football/domain/matching.ts';
 import {combatListingFeedEligible} from '../lib/football/domain/feed-eligibility.ts';
 import {workingFeedMatches,workingFeedOwner} from '../lib/football/domain/working-feed.ts';
 import {CatalogStreamLocatorSchema,GameSchema,MatchupGameSchema,isCombatGame} from '../lib/football/shared.ts';
-import {parseScoreboard} from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import {gameTiming} from '../lib/game-timing.ts';
 
 const at=Date.parse('2026-10-09T18:00:00Z');
@@ -44,7 +44,7 @@ test('UFC scoreboard emits one card without invented teams and excludes non-UFC 
 
 test('combat matching requires exact card identity and bounded start time',()=>{
   const game=ufc();
-  const observation={id:'streamed:1',sourceId:'streamed',url:'https://streamed.st/watch/ufc-320',
+  const observation={id:'livesportpro:1',sourceId:'livesportpro',url:'https://api.kultsport.com/api/matches/all#ufc-320',
     title:game.name,league:'ufc' as const,teams:null,kickoff:Date.parse(cardDate)+3*60*60_000,
     rawTime:cardDate,observedAt:at,parserVersion:1 as const};
   assert.deepEqual(matchObservation(observation,[game],at),{kind:'matched',gameId:game.id});
@@ -61,11 +61,44 @@ test('combat matching requires exact card identity and bounded start time',()=>{
   assert.equal(matchObservation({...observation,title:'UFC 320',kickoff:Date.parse(nextWeek.date)},[numbered,nextWeek],at).kind,'unmatched');
 });
 
+const boxingPrelim = {
+  id:'markkystreams-boxing:bc07356fd11ba8458578971a',sourceId:'markkystreams-boxing',
+  url:'https://ms.buffstream.io/boxing-streams/chase-demoor-live-stream',
+  title:'Chase DeMoor vs Andre Arlovksi Prelims',league:'boxing' as const,teams:null,
+  kickoff:1797631200000,rawTime:'1797631200000',observedAt:1797627733450,parserVersion:3 as const,
+};
+
+test('a dated boxing prelim identifies both fighters even when the schedule uses surnames',()=>{
+  const row=boxingPrelim;
+  const {kickoff}=row;
+  const game=GameSchema.parse({...boxing(),name:'Demoor - Arlovski',date:new Date(kickoff).toISOString()});
+  const match=(title:string,time:number|null=kickoff)=>matchObservation({...row,title,kickoff:time},[game],row.observedAt);
+  for(const title of [row.title,'Andrei Arlovski vs Chase DeMoor (Main Card)','Chase DeMoor v. Andrei Arlovski']) {
+    assert.deepEqual(match(title),{kind:'matched',gameId:game.id});
+  }
+  for(const title of ['Chase DeMoor vs Nick Ball Prelims','Other vs Andre Arlovksi Prelims','DeMoor vs Arlovski 2',
+    'Pre-fight Weigh In Chase DeMoor vs Andrei Arlovski','Chase DeMoor vs Andrei Arlovski Highlights',
+    'Chase DeMoor vs Andre Arlovskii Prelims']) assert.equal(match(title).kind,'unmatched',title);
+  assert.equal(match(row.title,null).kind,'unmatched');
+  assert.equal(match(row.title,kickoff+91*60_000).kind,'unmatched');
+  const replay={...game,id:'boxing-345',combat:{eventId:'345'}};
+  assert.equal(matchObservation(row,[game,replay],row.observedAt).kind,'unmatched');
+});
+
+test('the boxing player retains the segment and must match the published fighter slug',()=>{
+  const row=boxingPrelim;
+  const html=`<link rel="canonical" href="${row.url}"><iframe src="https://sportsframe.me/boxing/chase-demoor-vs-andre-arlovksi-prelims-stream-1"></iframe>`;
+  const players=compatiblePlayers('boxing-234',row,html);
+  assert.equal(players.length,1);
+  assert.match(players[0].label,/ · Prelims$/);
+  assert.deepEqual(compatiblePlayers('boxing-234',row,html.replace('andre-arlovksi','nick-ball')),[]);
+});
+
 test('native catalogs classify combat while keeping published fighter metadata',()=>{
   const fight={home:{name:'Castillo'},away:{name:'Zarate'}};
-  const streamed=parseListings(source('streamed'),listing('fight','Castillo vs Zarate',Date.parse('2026-10-10T01:00:00Z'),'live-event_castillo-vs-zarate',fight),at);
+  const unspecified=parseListings(source('livesportpro'),listing('fight','Castillo vs Zarate',Date.parse('2026-10-10T01:00:00Z'),'live-event_castillo-vs-zarate',fight),at);
   const mirror=parseListings(source('livesportpro'),listing('boxing','Castillo vs Zarate',Date.parse('2026-10-10T01:00:00Z'),'live-event_castillo-vs-zarate',fight),at);
-  assert.equal(streamed.observations.length,0);
+  assert.equal(unspecified.observations.length,0);
   assert.equal(mirror.observations[0].league,'boxing');
   assert.deepEqual(mirror.observations[0].teams,['Castillo','Zarate']);
   assert.equal(createSourceEventMatcher([boxing()])(mirror.observations[0],{undated:'none',externalGameId:null},at).kind,'matched');
@@ -76,25 +109,27 @@ test('native catalogs classify combat while keeping published fighter metadata',
 });
 
 test('boxing schedule deduplicates mirrors by card and day',async()=>{
-  const event=JSON.parse(listing('boxing','Castillo vs Zarate',Date.parse('2026-10-10T01:00:00Z'),'event-1',
-    {home:{name:'Castillo'},away:{name:'Zarate'}}));
+  const start=Date.parse('2026-10-10T01:00:00Z');
+  const event=listing('boxing','Castillo vs Zarate',start,'event-1',{home:{name:'Castillo'},away:{name:'Zarate'}});
+  const rocky=source('rockyvideo').url;
+  const mirror=JSON.stringify({success:true,events:[{id:234,title:'Castillo vs Zarate',league:'BOXING',
+    start_timestamp:start/1000,sources:[]}]});
   const first=createFixtureSchedule();
-  await enqueueListings(first,async()=>JSON.stringify(event),false);
+  first.enqueueFixture({url:rocky,body:mirror});
+  await enqueueListings(first,async()=>event,false);
   const result=await first.readSchedule(SCHEDULES.find(row=>row.id==='boxing')!,at,new AbortController().signal);
   assert.equal(result.games.length,1);
   assert.equal(result.games[0].name,'Castillo vs Zarate');
   assert.equal(result.games[0].league,'boxing');
   const second=createFixtureSchedule();
-  await enqueueListings(second,async url=>{
-      if(url.includes('streamed.st'))throw new Error('source offline');
-      return JSON.stringify(event);
-    },false);
+  second.enqueueFixture({url:rocky,status:503});
+  await enqueueListings(second,async()=>event,false);
   const oneMirror=await second.readSchedule(SCHEDULES.find(row=>row.id==='boxing')!,at,new AbortController().signal);
   assert.equal(oneMirror.games.length,1);
-  const shifted=JSON.parse(listing('boxing','Castillo vs Zarate',Date.parse('2026-10-10T05:00:00Z'),'event-2',
-    {home:{name:'Castillo'},away:{name:'Zarate'}}));
+  const shifted=listing('boxing','Castillo vs Zarate',start+4*3600000,'event-2',{home:{name:'Castillo'},away:{name:'Zarate'}});
   const conflicting=createFixtureSchedule();
-  await enqueueListings(conflicting,async url=>JSON.stringify(url.includes('streamed.st')?event:shifted),false);
+  conflicting.enqueueFixture({url:rocky,body:mirror});
+  await enqueueListings(conflicting,async()=>shifted,false);
   await assert.rejects(conflicting.readSchedule(SCHEDULES.find(row=>row.id==='boxing')!,at,new AbortController().signal),
   /source-schedule-conflicting-event/);
 });
@@ -129,6 +164,6 @@ test('combat owner rejects a reused game ID with a different card identity',()=>
   assert.equal(workingFeedMatches(feed,{...game,date:'2026-10-17T01:00:00Z'}),false);
   assert.equal(combatListingFeedEligible({...game,lifecycle:'unknown',status:'unknown'},Date.parse(game.date)+60_000),true);
   assert.equal(CatalogStreamLocatorSchema.safeParse({provider:'catalog-stream',gameId:game.id,
-    source:'streamed',eventUrl:'https://streamed.st/watch/event-1',eventId:'event-1',sourceName:'alpha',sourceId:'id-1',
+    source:'livesportpro',eventUrl:'https://api.kultsport.com/api/matches/all#event-1',eventId:'event-1',sourceName:'alpha',sourceId:'id-1',
     streamNo:1,kickoff:Date.parse(game.date),title:game.name,teams:['Castillo','Zarate']}).success,true);
 });

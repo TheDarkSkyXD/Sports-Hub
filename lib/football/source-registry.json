@@ -44,6 +44,7 @@
     "name": "LiveTV",
     "url": "https://livetv.sx/enx/allupcomingsports/27/",
     "family": "livetv",
+    "parserVersion": 4,
     "undatedListingEvidence": "published-listing",
     "leagues": [
       "nfl",
@@ -52,24 +53,27 @@
   },
   {
     "id": "vipbox-cfb",
-    "url": "https://vipbox.fm/ncaaf-schedule",
+    "url": "https://vipbox.ga/ncaaf-schedule",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "ncaaf"
     ]
   },
   {
     "id": "vipbox-nfl",
-    "url": "https://vipbox.fm/nfl-schedule",
+    "url": "https://vipbox.ga/nfl-schedule",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "nfl"
     ]
   },
   {
     "id": "vipboxtv-cfb",
-    "url": "https://www.vipboxtv.sk/ncaaf-stream",
+    "url": "https://www.vipboxtv.st/ncaaf-stream",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "ncaaf"
     ]
@@ -79,6 +83,7 @@
     "name": "Strikeout NFL",
     "url": "https://strikeout.im/nfl",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "nfl"
     ]
@@ -87,6 +92,7 @@
     "id": "strikeout-cfb",
     "url": "https://strikeout.im/ncaaf",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "ncaaf"
     ]
@@ -94,9 +100,9 @@
   {
     "id": "nflstreams",
     "name": "NFLStreams",
-    "url": "https://nflstreams.org/",
+    "url": "https://go2watch.st/nfl/",
     "family": "nflstreams",
-    "parserVersion": 4,
+    "parserVersion": 7,
     "leagues": [
       "nfl"
     ]
@@ -252,10 +258,10 @@
   {
     "id": "tvapp",
     "name": "TVApp",
-    "url": "https://api-backups.handleapi.win/matches/sport/american-football",
+    "url": "https://tvapp1.pk/api/matches.json",
     "family": "tvapp",
     "kind": "catalog",
-    "parserVersion": 4,
+    "parserVersion": 5,
     "publicUrls": ["https://tvapp1.pk/","https://thetvapp.st/"],
     "publicCategories": [
       {"league":"nfl","url":"https://tvapp1.pk/nfl-streams"},
@@ -271,10 +277,10 @@
   {
     "id": "tvapp-nba",
     "name": "TVApp Basketball",
-    "url": "https://api-backups.handleapi.win/matches/sport/basketball",
+    "url": "https://tvapp1.pk/api/matches.json",
     "family": "tvapp",
     "kind": "catalog",
-    "parserVersion": 4,
+    "parserVersion": 5,
     "publicUrls": ["https://tvapp1.pk/","https://thetvapp.st/"],
     "publicCategories": [
       {"league":"nba","url":"https://tvapp1.pk/nba-streams"},
@@ -288,10 +294,10 @@
   {
     "id": "tvapp-nhl",
     "name": "TVApp Hockey",
-    "url": "https://api-backups.handleapi.win/matches/sport/hockey",
+    "url": "https://tvapp1.pk/api/matches.json",
     "family": "tvapp",
     "kind": "catalog",
-    "parserVersion": 4,
+    "parserVersion": 5,
     "publicUrls": ["https://tvapp1.pk/","https://thetvapp.st/"],
     "publicCategories": [
       {"league":"nhl","url":"https://tvapp1.pk/nhl-streams"},
@@ -304,10 +310,10 @@
   {
     "id": "tvapp-mlb",
     "name": "TVApp Baseball",
-    "url": "https://api-backups.handleapi.win/matches/sport/baseball",
+    "url": "https://tvapp1.pk/api/matches.json",
     "family": "tvapp",
     "kind": "catalog",
-    "parserVersion": 4,
+    "parserVersion": 5,
     "publicUrls": ["https://tvapp1.pk/","https://thetvapp.st/"],
     "publicCategories": [
       {"league":"mlb","url":"https://tvapp1.pk/mlb-streams"},
@@ -673,38 +679,55 @@
   {
     "id": "foxtrend",
     "name": "FoxTrend Motorsports",
-    "url": "https://foxtrend.app/Motor-Sports",
-    "family": "motorsports",
-    "publicUrls": ["https://foxtrend.app/Motor-Sports", "https://foxiy.st/"],
+    "url": "https://foxtrend.fyi/F1",
+    "family": "published-events",
+    "parserVersion": 4,
+    "publicUrls": ["https://foxtrend.fyi/F1", "https://foxiy.st/"],
     "publicCategories": [
-      {"league":"nascar-cup","url":"https://foxtrend.app/Motor-Sports"},
-      {"league":"nascar-truck","url":"https://foxtrend.app/Motor-Sports"}
+      {"league":"nascar-cup","url":"https://foxtrend.fyi/F1"},
+      {"league":"nascar-truck","url":"https://foxtrend.fyi/F1"}
     ],
     "leagues": ["nascar-cup", "nascar-truck"]
   },
   {
     "id": "buffstreams-f1",
     "name": "Buffstreams Motorsports",
-    "url": "https://buffstreams.ch/F1",
+    "url": "https://buffstreams.tips/F1",
     "family": "motorsports",
-    "publicUrls": ["https://buffstreams.ch/"],
-    "publicCategories": [
-      {"league":"f1","url":"https://buffstreams.ch/F1"},
-      {"league":"nascar-cup","url":"https://buffstreams.ch/F1"},
-      {"league":"nascar-truck","url":"https://buffstreams.ch/F1"}
+    "publicUrls": [
+      "https://buffstreams.tips/"
     ],
-    "leagues": ["f1", "nascar-cup", "nascar-truck"]
+    "publicCategories": [
+      {
+        "league": "f1",
+        "url": "https://buffstreams.tips/F1"
+      },
+      {
+        "league": "nascar-cup",
+        "url": "https://buffstreams.tips/F1"
+      },
+      {
+        "league": "nascar-truck",
+        "url": "https://buffstreams.tips/F1"
+      }
+    ],
+    "leagues": [
+      "f1",
+      "nascar-cup",
+      "nascar-truck"
+    ],
+    "parserVersion": 4
   },
   {
     "id": "methstreams-vg-f1",
     "name": "Methstreams VG Motorsports",
-    "url": "https://methstreams.vg/F1",
+    "url": "https://methstreams.st/F1",
     "family": "motorsports",
-    "publicUrls": ["https://methstreams.vg/"],
+    "publicUrls": ["https://methstreams.st/"],
     "publicCategories": [
-      {"league":"f1","url":"https://methstreams.vg/F1"},
-      {"league":"nascar-cup","url":"https://methstreams.vg/F1"},
-      {"league":"nascar-truck","url":"https://methstreams.vg/F1"}
+      {"league":"f1","url":"https://methstreams.st/F1"},
+      {"league":"nascar-cup","url":"https://methstreams.st/F1"},
+      {"league":"nascar-truck","url":"https://methstreams.st/F1"}
     ],
     "leagues": ["f1", "nascar-cup", "nascar-truck"]
   },
@@ -832,8 +855,9 @@
   },
   {
     "id": "vipbox-nba",
-    "url": "https://vipbox.fm/basketball-schedule",
+    "url": "https://vipbox.ga/basketball-schedule",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "nba"
     ]
@@ -842,6 +866,7 @@
     "id": "strikeout-nba",
     "url": "https://strikeout.im/nba",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "nba"
     ]
@@ -894,8 +919,9 @@
   },
   {
     "id": "vipbox-nhl",
-    "url": "https://vipbox.fm/hockey-schedule",
+    "url": "https://vipbox.ga/hockey-schedule",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "nhl"
     ]
@@ -904,13 +930,14 @@
     "id": "strikeout-nhl",
     "url": "https://strikeout.im/nhl",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "nhl"
     ]
   },
   {
     "id": "methstreams-nhl",
-    "url": "https://methstreams.st/NHL",
+    "url": "https://nhlbite.st/",
     "family": "event",
     "leagues": [
       "nhl"
@@ -936,6 +963,7 @@
     "id": "strikeout-mlb",
     "url": "https://strikeout.im/mlb",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "mlb"
     ]
@@ -969,39 +997,45 @@
     "name": "MLBBox",
     "url": "https://mlbbox.me/mlb-streams",
     "family": "vipbox",
+    "parserVersion": 4,
     "leagues": [
       "mlb"
     ]
   },
   {
-    "id": "streamed",
-    "name": "Streamed",
-    "url": "https://streamed.st/api/matches/all",
-    "family": "streamed",
+    "id": "piratecat",
+    "name": "Piratecat",
+    "url": "https://piratecat.store/api_schedule.php?action=get_schedule",
+    "family": "piratecat",
     "kind": "catalog",
-    "publicUrls": ["https://streamed.st/"],
-    "publicCategories": [
-      {"league":"nfl","url":"https://streamed.st/category/american-football"},
-      {"league":"ncaaf","url":"https://streamed.st/category/american-football"},
-      {"league":"nba","url":"https://streamed.st/category/basketball"},
-      {"league":"wnba","url":"https://streamed.st/category/basketball"},
-      {"league":"nhl","url":"https://streamed.st/category/hockey"},
-      {"league":"mlb","url":"https://streamed.st/category/baseball"},
-      {"league":"f1","url":"https://streamed.st/category/motor-sports"},
-      {"league":"nascar-cup","url":"https://streamed.st/category/motor-sports"},
-      {"league":"nascar-truck","url":"https://streamed.st/category/motor-sports"},
-      {"league":"motogp","url":"https://streamed.st/category/motor-sports"},
-      {"league":"motorsport","url":"https://streamed.st/category/motor-sports"},
-      {"league":"ufc","url":"https://streamed.st/category/fight"},
-      {"league":"boxing","url":"https://streamed.st/category/fight"}
-    ],
-    "leagues": ["ncaaf", "nfl", "nba", "wnba", "nhl", "mlb", "f1", "nascar-cup", "nascar-truck", "motogp", "motorsport", "ufc", "boxing", "wwe", "tna", "aew", "wrestling"]
+    "parserVersion": 2,
+    "publicUrls": ["https://piratecat.store/"],
+    "leagues": ["nfl", "nba", "nhl", "mlb"]
+  },
+  {
+    "id": "rockyvideo",
+    "name": "RockyVideo",
+    "url": "https://rockyvideo.st/api/events.php?limit=1000",
+    "family": "rockyvideo",
+    "kind": "catalog",
+    "publicUrls": ["https://rockyvideo.st/"],
+    "leagues": ["nfl", "ncaaf", "nba", "wnba", "nhl", "mlb", "boxing", "ufc", "wwe", "aew", "tna"]
+  },
+  {
+    "id": "streamfree",
+    "name": "StreamFree",
+    "url": "https://strmfree.pk/api/v1/streams",
+    "family": "streamfree",
+    "kind": "catalog",
+    "publicUrls": ["https://strmfree.pk/"],
+    "leagues": ["nfl", "ncaaf", "nba", "wnba", "nhl", "mlb", "boxing", "ufc", "wwe", "aew", "tna"]
   },
   {
     "id": "livesportpro",
     "name": "LiveSportPro",
     "url": "https://api.kultsport.com/api/matches/all",
     "family": "livesportpro",
+    "parserVersion": 4,
     "kind": "catalog",
     "publicUrls": ["https://livesportpro.com/"],
     "publicCategories": [
@@ -1028,7 +1062,7 @@
   {
     "id": "sportsfeed24",
     "name": "SportsFeed24",
-    "parserVersion": 4,
+    "parserVersion": 6,
     "url": "https://bestfreestreaming.app/api/xhr",
     "family": "sportsfeed24",
     "kind": "catalog",
@@ -1051,23 +1085,23 @@
   {
     "id": "crichd",
     "name": "CricHD",
-    "url": "https://crichd.pk/",
+    "url": "https://www.footystreams.pk/",
     "family": "crichd",
-    "publicUrls": ["https://m.crichd.pk/"],
+    "publicUrls": ["https://www.footystreams.pk/"],
     "publicCategories": [
-      {"league":"nfl","url":"https://crichd.pk/leagues/nfl-streams"},
-      {"league":"ncaaf","url":"https://crichd.pk/sports/american-football"},
-      {"league":"nba","url":"https://crichd.pk/sports/nba-streams"},
-      {"league":"f1","url":"https://crichd.pk/sports/f1-streams"},
-      {"league":"motogp","url":"https://crichd.pk/sports/motogp-streams"}
+      {"league":"nfl","url":"https://www.footystreams.pk/leagues/nfl-streams"},
+      {"league":"ncaaf","url":"https://www.footystreams.pk/american-football"},
+      {"league":"nba","url":"https://www.footystreams.pk/nba-streams"},
+      {"league":"f1","url":"https://www.footystreams.pk/f1-streams"},
+      {"league":"motogp","url":"https://www.footystreams.pk/motogp-streams"}
     ],
     "leagues": ["ncaaf", "nfl", "nba", "wnba", "mlb", "f1", "motogp", "motorsport"]
   },
   {
     "id": "sportsbite",
     "name": "SportsBite",
-      "parserVersion": 5,
-    "url": "https://sportsbite.org/matches",
+      "parserVersion": 8,
+    "url": "https://sportsbite.org/api/forestgump/matches",
     "family": "sportsbite",
     "kind": "catalog",
     "publicUrls": ["https://sportsbite.org/"],
@@ -1076,60 +1110,61 @@
   {
     "id": "buffstreams",
     "name": "Buffstreams",
-    "url": "https://buffstreams.ch/",
+    "url": "https://buffstreams.tips/",
     "family": "published-events",
+    "parserVersion": 6,
     "publicUrls": [
-      "https://buffstreams.ch/",
-      "https://crackstreams.pl/"
+      "https://buffstreams.tips/",
+      "https://methstreams1.st/sport/nba"
     ],
     "publicCategories": [
       {
         "league": "nfl",
-        "url": "https://buffstreams.ch/NFL"
+        "url": "https://buffstreams.tips/NFL"
       },
       {
         "league": "ncaaf",
-        "url": "https://buffstreams.ch/CFB"
+        "url": "https://buffstreams.tips/CFB"
       },
       {
         "league": "nba",
-        "url": "https://buffstreams.ch/NBA"
+        "url": "https://methstreams1.st/sport/nba"
       },
       {
         "league": "wnba",
-        "url": "https://buffstreams.ch/NBA"
+        "url": "https://methstreams1.st/sport/nba"
       },
       {
         "league": "nhl",
-        "url": "https://buffstreams.ch/NHL"
+        "url": "https://buffstreams.tips/NHL"
       },
       {
         "league": "mlb",
-        "url": "https://buffstreams.ch/MLB"
+        "url": "https://buffstreams.tips/MLB"
       },
       {
         "league": "ufc",
-        "url": "https://buffstreams.ch/MMA"
+        "url": "https://buffstreams.tips/MMA"
       },
       {
         "league": "boxing",
-        "url": "https://buffstreams.ch/Boxing"
+        "url": "https://buffstreams.tips/Boxing"
       },
       {
         "league": "wwe",
-        "url": "https://buffstreams.ch/WWE"
+        "url": "https://buffstreams.tips/WWE"
       },
       {
         "league": "tna",
-        "url": "https://buffstreams.ch/WWE"
+        "url": "https://buffstreams.tips/WWE"
       },
       {
         "league": "aew",
-        "url": "https://buffstreams.ch/WWE"
+        "url": "https://buffstreams.tips/WWE"
       },
       {
         "league": "wrestling",
-        "url": "https://buffstreams.ch/WWE"
+        "url": "https://buffstreams.tips/WWE"
       }
     ],
     "leagues": [
@@ -1149,81 +1184,81 @@
   },
   {
     "id": "trend48",
-    "name": "Trend48",
-    "url": "https://trend48.st/",
+    "name": "Trend8",
+    "url": "https://trendy448.st/",
     "family": "published-events",
-    "parserVersion": 4,
+    "parserVersion": 5,
     "publicUrls": [
-      "https://trend48.st/"
+      "https://trendy448.st/"
     ],
     "publicCategories": [
       {
         "league": "nfl",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "ncaaf",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "nba",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "wnba",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "nhl",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "mlb",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "f1",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "nascar-cup",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "nascar-truck",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "motogp",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "motorsport",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "ufc",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "boxing",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "wwe",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "tna",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "aew",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       },
       {
         "league": "wrestling",
-        "url": "https://trend48.st/"
+        "url": "https://trendy448.st/"
       }
     ],
     "leagues": [
@@ -1251,71 +1286,71 @@
     "name": "FoxTrend",
     "url": "https://foxtrend.app/home",
     "family": "published-events",
-    "parserVersion": 4,
+    "parserVersion": 5,
     "publicUrls": [
-      "https://foxtrend.app/",
+      "https://foxtrend.fyi/",
       "https://foxiy.st/"
     ],
     "publicCategories": [
       {
         "league": "nfl",
-        "url": "https://foxtrend.app/American-Football"
+        "url": "https://foxtrend.fyi/NFL"
       },
       {
         "league": "ncaaf",
-        "url": "https://foxtrend.app/American-Football"
+        "url": "https://foxtrend.fyi/NFL"
       },
       {
         "league": "nba",
-        "url": "https://foxtrend.app/Basketball"
+        "url": "https://foxtrend.fyi/NBA"
       },
       {
         "league": "wnba",
-        "url": "https://foxtrend.app/Basketball"
+        "url": "https://foxtrend.fyi/NBA"
       },
       {
         "league": "nhl",
-        "url": "https://foxtrend.app/Ice-Hockey"
+        "url": "https://foxtrend.fyi/NHL"
       },
       {
         "league": "mlb",
-        "url": "https://foxtrend.app/Baseball"
+        "url": "https://foxtrend.fyi/MLB"
       },
       {
         "league": "f1",
-        "url": "https://foxtrend.app/Motor-Sports"
+        "url": "https://foxtrend.fyi/F1"
       },
       {
         "league": "motogp",
-        "url": "https://foxtrend.app/Motor-Sports"
+        "url": "https://foxtrend.fyi/F1"
       },
       {
         "league": "motorsport",
-        "url": "https://foxtrend.app/Motor-Sports"
+        "url": "https://foxtrend.fyi/F1"
       },
       {
         "league": "ufc",
-        "url": "https://foxtrend.app/Fight"
+        "url": "https://foxtrend.fyi/UFC"
       },
       {
         "league": "boxing",
-        "url": "https://foxtrend.app/Fight"
+        "url": "https://foxtrend.fyi/UFC"
       },
       {
         "league": "wwe",
-        "url": "https://foxtrend.app/Fight"
+        "url": "https://foxtrend.fyi/UFC"
       },
       {
         "league": "tna",
-        "url": "https://foxtrend.app/Fight"
+        "url": "https://foxtrend.fyi/UFC"
       },
       {
         "league": "aew",
-        "url": "https://foxtrend.app/Fight"
+        "url": "https://foxtrend.fyi/UFC"
       },
       {
         "league": "wrestling",
-        "url": "https://foxtrend.app/Fight"
+        "url": "https://foxtrend.fyi/UFC"
       }
     ],
     "leagues": [
@@ -1339,15 +1374,16 @@
   {
     "id": "nbabitez",
     "name": "NBABitez",
-    "url": "https://nbabitez.com/",
+    "url": "https://nbabite.vg/",
     "family": "linked-cards",
+    "parserVersion": 4,
     "publicUrls": [
-      "https://nbabitez.com/"
+      "https://nbabite.vg/"
     ],
     "publicCategories": [
       {
         "league": "nba",
-        "url": "https://nbabitez.com/"
+        "url": "https://nbabite.vg/"
       }
     ],
     "leagues": [
@@ -1358,19 +1394,25 @@
   {
     "id": "sportsurgei",
     "name": "Sportsurgei",
-    "url": "https://sportsurgei.is/nfl",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "nfl",
-        "url": "https://sportsurgei.is/nfl"
+        "url": "https://sportsurgez.st/"
+      },
+      {
+        "league": "ncaaf",
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
-      "nfl"
+      "nfl",
+      "ncaaf"
     ],
     "undatedListingEvidence": "published-listing"
   },
@@ -1379,6 +1421,7 @@
     "name": "IOHIT",
     "url": "https://iohit.st/",
     "family": "published-events",
+    "parserVersion": 4,
     "publicUrls": [
       "https://iohit.st/"
     ],
@@ -1476,15 +1519,16 @@
   {
     "id": "sportsurgei-nba",
     "name": "Sportsurgei NBA",
-    "url": "https://sportsurgei.is/nba",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "nba",
-        "url": "https://sportsurgei.is/nba"
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
@@ -1495,15 +1539,16 @@
   {
     "id": "sportsurgei-nhl",
     "name": "Sportsurgei NHL",
-    "url": "https://sportsurgei.is/nhl",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "nhl",
-        "url": "https://sportsurgei.is/nhl"
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
@@ -1514,15 +1559,16 @@
   {
     "id": "sportsurgei-mlb",
     "name": "Sportsurgei MLB",
-    "url": "https://sportsurgei.is/mlb",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "mlb",
-        "url": "https://sportsurgei.is/mlb"
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
@@ -1533,27 +1579,28 @@
   {
     "id": "sportsurgei-f1",
     "name": "Sportsurgei F1",
-    "url": "https://sportsurgei.is/formula1",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 4,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "f1",
-        "url": "https://sportsurgei.is/formula1"
+        "url": "https://sportsurgez.st/"
       },
       {
         "league": "nascar-cup",
-        "url": "https://sportsurgei.is/formula1"
+        "url": "https://sportsurgez.st/"
       },
       {
         "league": "nascar-truck",
-        "url": "https://sportsurgei.is/formula1"
+        "url": "https://sportsurgez.st/"
       },
       {
         "league": "motorsport",
-        "url": "https://sportsurgei.is/formula1"
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
@@ -1567,15 +1614,16 @@
   {
     "id": "sportsurgei-motogp",
     "name": "Sportsurgei MOTOGP",
-    "url": "https://sportsurgei.is/motogp",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 4,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "motogp",
-        "url": "https://sportsurgei.is/motogp"
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
@@ -1586,19 +1634,20 @@
   {
     "id": "sportsurgei-ufc",
     "name": "Sportsurgei UFC",
-    "url": "https://sportsurgei.is/ufc",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "ufc",
-        "url": "https://sportsurgei.is/ufc"
+        "url": "https://sportsurgez.st/"
       },
       {
         "league": "boxing",
-        "url": "https://sportsurgei.is/ufc"
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
@@ -1610,19 +1659,20 @@
   {
     "id": "sportsurgei-boxing",
     "name": "Sportsurgei BOXING",
-    "url": "https://sportsurgei.is/boxing",
+    "url": "https://sportsurgez.st/",
     "family": "linked-cards",
+    "parserVersion": 4,
     "publicUrls": [
-      "https://sportsurgei.is/"
+      "https://sportsurgez.st/"
     ],
     "publicCategories": [
       {
         "league": "ufc",
-        "url": "https://sportsurgei.is/boxing"
+        "url": "https://sportsurgez.st/"
       },
       {
         "league": "boxing",
-        "url": "https://sportsurgei.is/boxing"
+        "url": "https://sportsurgez.st/"
       }
     ],
     "leagues": [
@@ -1634,24 +1684,16 @@
   {
     "id": "sportsupa",
     "name": "SportSupa",
-    "url": "https://streamed.pk/api/matches/all",
-    "family": "streamed",
+    "url": "https://api.ppv.st/api/streams",
+    "family": "ppv",
+    "parserVersion": 4,
     "publicUrls": [
-      "https://sportsupa.st/",
       "https://sportsupa.org/"
     ],
     "publicCategories": [
       {
         "league": "nfl",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "nfl",
         "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "ncaaf",
-        "url": "https://sportsupa.st/"
       },
       {
         "league": "ncaaf",
@@ -1659,15 +1701,7 @@
       },
       {
         "league": "nba",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "nba",
         "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "wnba",
-        "url": "https://sportsupa.st/"
       },
       {
         "league": "wnba",
@@ -1675,15 +1709,7 @@
       },
       {
         "league": "nhl",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "nhl",
         "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "mlb",
-        "url": "https://sportsupa.st/"
       },
       {
         "league": "mlb",
@@ -1691,63 +1717,7 @@
       },
       {
         "league": "f1",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "f1",
         "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "nascar-cup",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "nascar-cup",
-        "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "nascar-truck",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "nascar-truck",
-        "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "motogp",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "motogp",
-        "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "motorsport",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "motorsport",
-        "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "ufc",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "ufc",
-        "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "boxing",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "boxing",
-        "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "wwe",
-        "url": "https://sportsupa.st/"
       },
       {
         "league": "wwe",
@@ -1755,23 +1725,11 @@
       },
       {
         "league": "tna",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "tna",
         "url": "https://sportsupa.org/"
       },
       {
         "league": "aew",
-        "url": "https://sportsupa.st/"
-      },
-      {
-        "league": "aew",
         "url": "https://sportsupa.org/"
-      },
-      {
-        "league": "wrestling",
-        "url": "https://sportsupa.st/"
       },
       {
         "league": "wrestling",
@@ -1786,12 +1744,6 @@
       "nhl",
       "mlb",
       "f1",
-      "nascar-cup",
-      "nascar-truck",
-      "motogp",
-      "motorsport",
-      "ufc",
-      "boxing",
       "wwe",
       "tna",
       "aew",
@@ -1802,189 +1754,198 @@
   {
     "id": "ihdstreams-nba",
     "name": "IHDStreams NBA",
-    "url": "https://ihdstreams.top/index.php?sport=NBA",
+    "url": "https://ccrackstreams.top/?sport=NBA",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "nba",
-        "url": "https://ihdstreams.top/index.php?sport=NBA"
+        "url": "https://ccrackstreams.top/?sport=NBA"
       }
     ],
     "leagues": [
       "nba"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-nfl",
     "name": "IHDStreams NFL",
-    "url": "https://ihdstreams.top/index.php?sport=NFL",
+    "url": "https://ccrackstreams.top/?sport=NFL",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "nfl",
-        "url": "https://ihdstreams.top/index.php?sport=NFL"
+        "url": "https://ccrackstreams.top/?sport=NFL"
       }
     ],
     "leagues": [
       "nfl"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-nhl",
     "name": "IHDStreams NHL",
-    "url": "https://ihdstreams.top/index.php?sport=NHL",
+    "url": "https://ccrackstreams.top/?sport=NHL",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "nhl",
-        "url": "https://ihdstreams.top/index.php?sport=NHL"
+        "url": "https://ccrackstreams.top/?sport=NHL"
       }
     ],
     "leagues": [
       "nhl"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-mlb",
     "name": "IHDStreams MLB",
-    "url": "https://ihdstreams.top/index.php?sport=MLB",
+    "url": "https://ccrackstreams.top/?sport=MLB",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "mlb",
-        "url": "https://ihdstreams.top/index.php?sport=MLB"
+        "url": "https://ccrackstreams.top/?sport=MLB"
       }
     ],
     "leagues": [
       "mlb"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-cfb",
     "name": "IHDStreams CFB",
-    "url": "https://ihdstreams.top/index.php?sport=CFB",
+    "url": "https://ccrackstreams.top/?sport=CFB",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "ncaaf",
-        "url": "https://ihdstreams.top/index.php?sport=CFB"
+        "url": "https://ccrackstreams.top/?sport=CFB"
       }
     ],
     "leagues": [
       "ncaaf"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-wnba",
     "name": "IHDStreams WNBA",
-    "url": "https://ihdstreams.top/index.php?sport=WNBA",
+    "url": "https://ccrackstreams.top/?sport=WNBA",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "wnba",
-        "url": "https://ihdstreams.top/index.php?sport=WNBA"
+        "url": "https://ccrackstreams.top/?sport=WNBA"
       }
     ],
     "leagues": [
       "wnba"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-ufc",
     "name": "IHDStreams UFC",
-    "url": "https://ihdstreams.top/index.php?sport=UFC",
+    "url": "https://ccrackstreams.top/?sport=UFC",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "ufc",
-        "url": "https://ihdstreams.top/index.php?sport=UFC"
+        "url": "https://ccrackstreams.top/?sport=UFC"
       }
     ],
     "leagues": [
       "ufc"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-boxing",
     "name": "IHDStreams Boxing",
-    "url": "https://ihdstreams.top/index.php?sport=Boxing",
+    "url": "https://ccrackstreams.top/?sport=Boxing",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "boxing",
-        "url": "https://ihdstreams.top/index.php?sport=Boxing"
+        "url": "https://ccrackstreams.top/?sport=Boxing"
       }
     ],
     "leagues": [
       "boxing"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-f1",
     "name": "IHDStreams F1",
-    "url": "https://ihdstreams.top/index.php?sport=F1",
+    "url": "https://ccrackstreams.top/?sport=F1",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "f1",
-        "url": "https://ihdstreams.top/index.php?sport=F1"
+        "url": "https://ccrackstreams.top/?sport=F1"
       }
     ],
     "leagues": [
       "f1"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "ihdstreams-wwe",
     "name": "IHDStreams WWE",
-    "url": "https://ihdstreams.top/index.php?sport=WWE",
+    "url": "https://ccrackstreams.top/?sport=WWE",
     "family": "microdata",
     "publicUrls": [
-      "https://ihdstreams.top/"
+      "https://ccrackstreams.top/"
     ],
     "publicCategories": [
       {
         "league": "wwe",
-        "url": "https://ihdstreams.top/index.php?sport=WWE"
+        "url": "https://ccrackstreams.top/?sport=WWE"
       },
       {
         "league": "tna",
-        "url": "https://ihdstreams.top/index.php?sport=WWE"
+        "url": "https://ccrackstreams.top/?sport=WWE"
       },
       {
         "league": "aew",
-        "url": "https://ihdstreams.top/index.php?sport=WWE"
+        "url": "https://ccrackstreams.top/?sport=WWE"
       },
       {
         "league": "wrestling",
-        "url": "https://ihdstreams.top/index.php?sport=WWE"
+        "url": "https://ccrackstreams.top/?sport=WWE"
       }
     ],
     "leagues": [
@@ -1992,13 +1953,15 @@
       "tna",
       "aew",
       "wrestling"
-    ]
+    ],
+    "parserVersion": 4
   },
   {
     "id": "dudestream-nba",
     "name": "DudeStream NBA",
     "url": "https://dudestream1.com/category/nba/",
     "family": "wordpress",
+    "parserVersion": 4,
     "publicUrls": [
       "https://dudestream1.com/"
     ],
@@ -2018,6 +1981,7 @@
     "name": "DudeStream NFL",
     "url": "https://dudestream1.com/category/nfl/",
     "family": "wordpress",
+    "parserVersion": 4,
     "publicUrls": [
       "https://dudestream1.com/"
     ],
@@ -2037,6 +2001,7 @@
     "name": "DudeStream NHL",
     "url": "https://dudestream1.com/category/nhl/",
     "family": "wordpress",
+    "parserVersion": 4,
     "publicUrls": [
       "https://dudestream1.com/"
     ],
@@ -2056,6 +2021,7 @@
     "name": "DudeStream MLB",
     "url": "https://dudestream1.com/category/mlb/",
     "family": "wordpress",
+    "parserVersion": 4,
     "publicUrls": [
       "https://dudestream1.com/"
     ],
@@ -2075,6 +2041,7 @@
     "name": "DudeStream CFB",
     "url": "https://dudestream1.com/category/cfb/",
     "family": "wordpress",
+    "parserVersion": 4,
     "publicUrls": [
       "https://dudestream1.com/"
     ],
@@ -2094,6 +2061,7 @@
     "name": "DudeStream WNBA",
     "url": "https://dudestream1.com/category/wnba/",
     "family": "wordpress",
+    "parserVersion": 4,
     "publicUrls": [
       "https://dudestream1.com/"
     ],
@@ -2317,7 +2285,7 @@
   {
     "id": "markkystreams-ufc",
     "name": "MarkkyStreams UFC",
-      "parserVersion": 5,
+      "parserVersion": 6,
     "url": "https://markkystreams.me/mmastreams",
     "family": "legacy-schedule",
     "publicUrls": [
@@ -2445,7 +2413,7 @@
   {
     "id": "ecrackstreams-ufc",
     "name": "eCrackStreams UFC",
-      "parserVersion": 5,
+      "parserVersion": 6,
     "url": "https://ecrackstreams.me/mmastreams",
     "family": "legacy-schedule",
     "publicUrls": [
@@ -2573,7 +2541,7 @@
   {
     "id": "crackstreams-so-ufc",
     "name": "CrackStreams SO UFC",
-      "parserVersion": 5,
+      "parserVersion": 6,
     "url": "https://crackstreams.so/mma-streams-2",
     "family": "legacy-schedule",
     "publicUrls": [
@@ -2701,7 +2669,7 @@
   {
     "id": "crackstreams-ws-ufc",
     "name": "CrackStreams WS UFC",
-      "parserVersion": 5,
+      "parserVersion": 6,
     "url": "https://ws.crackstreams.me/mma-streams-live-41",
     "family": "legacy-schedule",
     "publicUrls": [
@@ -2811,7 +2779,7 @@
   {
     "id": "streameasthd-ufc",
     "name": "StreamEast HD UFC",
-      "parserVersion": 5,
+      "parserVersion": 6,
     "url": "https://streameasthd.app/mmastreams14",
     "family": "legacy-schedule",
     "publicUrls": [
@@ -2869,6 +2837,7 @@
     "name": "StreamEast HD WWE",
     "url": "https://streameasthd.app/wwestreams12",
     "family": "legacy-schedule",
+    "parserVersion": 5,
     "publicUrls": [
       "https://streameasthd.app/"
     ],
@@ -2918,15 +2887,16 @@
   {
     "id": "mlbbite-mlb",
     "name": "MLBBite MLB",
-    "url": "https://mlbbite.org/MLB",
-    "family": "published-events",
+    "url": "https://methstreams.st/MLB",
+    "family": "event",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://mlbbite.org/"
+      "https://methstreams.st/homepage"
     ],
     "publicCategories": [
       {
         "league": "mlb",
-        "url": "https://mlbbite.org/MLB"
+        "url": "https://methstreams.st/MLB"
       }
     ],
     "leagues": [
@@ -2936,20 +2906,20 @@
   {
     "id": "mlbbite-nba",
     "name": "MLBBite NBA",
-    "url": "https://mlbbite.org/NBA",
-    "family": "published-events",
-    "parserVersion": 4,
+    "url": "https://methstreams.st/NBA",
+    "family": "event",
+    "parserVersion": 6,
     "publicUrls": [
-      "https://mlbbite.org/"
+      "https://methstreams.st/homepage"
     ],
     "publicCategories": [
       {
         "league": "nba",
-        "url": "https://mlbbite.org/NBA"
+        "url": "https://methstreams.st/NBA"
       },
       {
         "league": "wnba",
-        "url": "https://mlbbite.org/NBA"
+        "url": "https://methstreams.st/NBA"
       }
     ],
     "leagues": [
@@ -2960,19 +2930,20 @@
   {
     "id": "mlbbite-nfl",
     "name": "MLBBite NFL",
-    "url": "https://mlbbite.org/NFL",
-    "family": "published-events",
+    "url": "https://methstreams.st/NFL",
+    "family": "event",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://mlbbite.org/"
+      "https://methstreams.st/homepage"
     ],
     "publicCategories": [
       {
         "league": "nfl",
-        "url": "https://mlbbite.org/NFL"
+        "url": "https://methstreams.st/NFL"
       },
       {
         "league": "ncaaf",
-        "url": "https://mlbbite.org/NFL"
+        "url": "https://methstreams.st/NFL"
       }
     ],
     "leagues": [
@@ -2983,35 +2954,36 @@
   {
     "id": "mlbbite-fight",
     "name": "MLBBite Fight",
-    "url": "https://mlbbite.org/Fight",
+    "url": "https://methstreams.st/MMA-Boxing",
     "family": "published-events",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://mlbbite.org/"
+      "https://methstreams.st/homepage"
     ],
     "publicCategories": [
       {
         "league": "ufc",
-        "url": "https://mlbbite.org/Fight"
+        "url": "https://methstreams.st/MMA-Boxing"
       },
       {
         "league": "boxing",
-        "url": "https://mlbbite.org/Fight"
+        "url": "https://methstreams.st/MMA-Boxing"
       },
       {
         "league": "wwe",
-        "url": "https://mlbbite.org/Fight"
+        "url": "https://methstreams.st/MMA-Boxing"
       },
       {
         "league": "tna",
-        "url": "https://mlbbite.org/Fight"
+        "url": "https://methstreams.st/MMA-Boxing"
       },
       {
         "league": "aew",
-        "url": "https://mlbbite.org/Fight"
+        "url": "https://methstreams.st/MMA-Boxing"
       },
       {
         "league": "wrestling",
-        "url": "https://mlbbite.org/Fight"
+        "url": "https://methstreams.st/MMA-Boxing"
       }
     ],
     "leagues": [
@@ -3026,31 +2998,32 @@
   {
     "id": "mlbbite-motor-sports",
     "name": "MLBBite Motor-Sports",
-    "url": "https://mlbbite.org/Motor-Sports",
-    "family": "published-events",
+    "url": "https://methstreams.st/F1",
+    "family": "motorsports",
+    "parserVersion": 5,
     "publicUrls": [
-      "https://mlbbite.org/"
+      "https://methstreams.st/homepage"
     ],
     "publicCategories": [
       {
         "league": "f1",
-        "url": "https://mlbbite.org/Motor-Sports"
+        "url": "https://methstreams.st/F1"
       },
       {
         "league": "nascar-cup",
-        "url": "https://mlbbite.org/Motor-Sports"
+        "url": "https://methstreams.st/F1"
       },
       {
         "league": "nascar-truck",
-        "url": "https://mlbbite.org/Motor-Sports"
+        "url": "https://methstreams.st/F1"
       },
       {
         "league": "motogp",
-        "url": "https://mlbbite.org/Motor-Sports"
+        "url": "https://methstreams.st/F1"
       },
       {
         "league": "motorsport",
-        "url": "https://mlbbite.org/Motor-Sports"
+        "url": "https://methstreams.st/F1"
       }
     ],
     "leagues": [
@@ -3168,6 +3141,56 @@
       "tna",
       "aew",
       "wrestling"
+    ]
+  },
+  {
+    "id": "strikeout-wwe",
+    "name": "Strikeout WWE",
+    "url": "https://strikeout.im/wwe",
+    "family": "vipbox",
+    "publicUrls": [
+      "https://strikeout.im/wwe"
+    ],
+    "leagues": [
+      "wwe"
+    ]
+  },
+  {
+    "id": "vipbox-wwe",
+    "name": "VIPBox WWE",
+    "url": "https://vipbox.ga/wwe-schedule",
+    "family": "vipbox",
+    "publicUrls": [
+      "https://vipbox.ga/wwe-schedule"
+    ],
+    "leagues": [
+      "wwe"
+    ]
+  },
+  {
+    "id": "watchwrestling-re",
+    "name": "WatchWrestling.re",
+    "url": "https://watchwrestling.re/",
+    "family": "wrestling-post",
+    "parserVersion": 5,
+    "publicUrls": [
+      "https://watchwrestling.re/"
+    ],
+    "leagues": [
+      "wwe"
+    ]
+  },
+  {
+    "id": "wrestlinglive",
+    "name": "WrestlingLive",
+    "url": "https://wrestlinglive.in/",
+    "family": "wrestling-post",
+    "parserVersion": 4,
+    "publicUrls": [
+      "https://wrestlinglive.in/"
+    ],
+    "leagues": [
+      "wwe"
     ]
   }
 ]

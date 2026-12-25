@@ -32,3 +32,19 @@ test('the native collector publishes the captured BKFC live3 player and rejects 
   assert.deepEqual(players[0].locator, { provider: 'event-page', gameId: 'boxing-218065792495125', eventUrl: event, serverUrl: server });
   for (const url of invalid) assert.deepEqual(collector.compatiblePlayers('boxing-218065792495125', observation, detail(url)), [], url);
 });
+
+test('Sportsurge.casa and Nbabitez accept only exact totalsportek.today player routes', () => {
+  const path = '/Boston-Celtics-vs-Dallas-Mavericks/75512';
+  for (const eventHost of ['www.sportsurge.casa', 'nbabitez.com']) {
+    const event = `https://${eventHost}${path}`;
+    assert.equal(validEventPagePair(event, `https://live7.totalsportek.today${path}`), false);
+    for (const serverHost of ['live', 'live2', 'live3', 'live4', 'live5', 'live6']) {
+      const server = `https://${serverHost}.totalsportek.today${path}`;
+      assert.equal(validEventPagePair(event, server), true, server);
+      for (const url of [server.replace('/75512', '/75513'), server.replace('.today', '.vg'), `${server}?next=1`, `${server}#player=clappr`])
+        assert.equal(validEventPagePair(event, url), false, url);
+    }
+  }
+  assert.equal(validEventPagePair('https://www.sportsurge.casa/Viddal-Riley-vs-Seydi-Coupe/81258',
+    'https://live5.totalsportek.today/Viddal-Riley-vs-Seydi-Coupe/81257'), false);
+});

@@ -79,8 +79,8 @@ test('a late schedule partition resolves a saved listing without refetching its 
 test('published event pages persist as separate alternatives but count only probed media',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'pipeline-event-pages-'));
   const path=join(dir,'state.sqlite');
-  const eventSource={id:'vipbox-cfb',url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'};
-  const eventUrl='https://vipbox.fm/onair/ncaaf/away-vs-home';
+  const eventSource={id:'vipbox-cfb',url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'};
+  const eventUrl='https://vipbox.ga/onair/ncaaf/away-vs-home';
   const listed:Observation={...observation('ncaaf'),sourceId:eventSource.id,url:eventUrl};
   let current=game('ncaaf');
   const options={
@@ -90,7 +90,7 @@ test('published event pages persist as separate alternatives but count only prob
     parseListings:()=>({outcome:'parsed' as const,observations:[listed]}),
     enrichObservation:(value:Observation)=>value,
     compatiblePlayers:(gameId:string)=>[1,2,3,4].map(number=>({id:`event-page-${number}`,label:`Server ${number}`,
-      locator:{provider:'event-page' as const,gameId,eventUrl,serverUrl:`https://vipbox.fm/live/ncaaf/away-vs-home-${number}`}})),
+      locator:{provider:'event-page' as const,gameId,eventUrl,serverUrl:`https://vipbox.ga/live/ncaaf/away-vs-home-${number}`}})),
     probeCandidate:async(locator:Candidate['locator'])=>locator.provider==='event-page' && locator.serverUrl.endsWith('-1')
       ? {kind:'playable' as const,proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4} as const}
       : {kind:'unavailable' as const,reason:'upstream' as const},
@@ -163,8 +163,8 @@ test('published event pages persist as separate alternatives but count only prob
 
 test('a detail player bound to another game cannot project into a matched event',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'pipeline-event-binding-'));
-  const eventSource={id:'vipbox-cfb',url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'};
-  const eventUrl='https://vipbox.fm/onair/ncaaf/away-vs-home';
+  const eventSource={id:'vipbox-cfb',url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'};
+  const eventUrl='https://vipbox.ga/onair/ncaaf/away-vs-home';
   const listed:Observation={...observation('ncaaf'),sourceId:eventSource.id,url:eventUrl};
   const coordinator=createFootballCoordinator(join(dir,'state.sqlite'),{
     now:()=>at,sources:[eventSource],
@@ -173,7 +173,7 @@ test('a detail player bound to another game cannot project into a matched event'
     parseListings:()=>({outcome:'parsed',observations:[listed]}),
     enrichObservation:value=>value,
     compatiblePlayers:()=>[{id:'wrong-game',label:'Wrong game',locator:{provider:'event-page',
-      gameId:'ncaaf-999',eventUrl,serverUrl:'https://vipbox.fm/live/ncaaf/away-vs-home-1'}}],
+      gameId:'ncaaf-999',eventUrl,serverUrl:'https://vipbox.ga/live/ncaaf/away-vs-home-1'}}],
     probeCandidate:async()=>({kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}}),
   });
   try {
@@ -193,8 +193,8 @@ test('a retained live VIP event gains current candidates only after its page pub
   const dir=mkdtempSync(join(tmpdir(),'pipeline-live-rollover-'));
   const path=join(dir,'state.sqlite');
   const clock=at+12*3600_000;
-  const eventSource={id:'vipbox-cfb',url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'};
-  const eventUrl='https://vipbox.fm/onair/ncaaf/away-vs-home';
+  const eventSource={id:'vipbox-cfb',url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'};
+  const eventUrl='https://vipbox.ga/onair/ncaaf/away-vs-home';
   const listed:Observation={...observation('ncaaf'),id:'retained-vip',sourceId:eventSource.id,url:eventUrl,observedAt:at};
   let page='<main>published servers</main>';
   let detailReads=0;
@@ -206,7 +206,7 @@ test('a retained live VIP event gains current candidates only after its page pub
     enrichObservation:value=>value,
     compatiblePlayers:(gameId,value,html)=>html.includes('published')?[...[1,2].map(number=>({
       id:`event-page-${number}`,label:`Server ${number}`,locator:{provider:'event-page' as const,gameId,
-        eventUrl:value.url,serverUrl:`https://vipbox.fm/live/ncaaf/away-vs-home-${number}`},
+        eventUrl:value.url,serverUrl:`https://vipbox.ga/live/ncaaf/away-vs-home-${number}`},
     })),{id:'gooz-7',label:'Free backup',locator:{provider:'gooz' as const,playerId:'7'}}]:[],
     probeCandidate:async()=>({kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}}),
   });
@@ -238,8 +238,8 @@ test('live rollover rejects missing routes, changed game state, and a replaced l
     const path=join(dir,'state.sqlite');
     let clock=at+12*3600_000;
     let current=game('ncaaf');
-    const eventSource={id:'vipbox-cfb',url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'};
-    const eventUrl='https://vipbox.fm/onair/ncaaf/away-vs-home';
+    const eventSource={id:'vipbox-cfb',url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'};
+    const eventUrl='https://vipbox.ga/onair/ncaaf/away-vs-home';
     let listed:Observation={...observation('ncaaf'),id:'retained-vip',sourceId:eventSource.id,url:eventUrl,observedAt:at};
     let release!:()=>void;
     const pending=new Promise<void>(resolve=>{release=resolve;});
@@ -252,8 +252,8 @@ test('live rollover rejects missing routes, changed game state, and a replaced l
       enrichObservation:value=>value,
       compatiblePlayers:(gameId,value)=>scenario==='missing-route'?[]:[{id:'published-server',label:'Server 1',
         locator:{provider:'event-page' as const,gameId:scenario==='wrong-event'?'ncaaf-999':gameId,
-          eventUrl:scenario==='wrong-url'?'https://vipbox.fm/onair/ncaaf/other-event':value.url,
-          serverUrl:'https://vipbox.fm/live/ncaaf/away-vs-home-1'}}],
+          eventUrl:scenario==='wrong-url'?'https://vipbox.ga/onair/ncaaf/other-event':value.url,
+          serverUrl:'https://vipbox.ga/live/ncaaf/away-vs-home-1'}}],
       probeCandidate:async()=>({kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}}),
     });
     try {

@@ -59,15 +59,15 @@ function fixture(successAt = published.at, empty = false) {
   };
 }
 
-test('a restored five-hour PPV deadline refreshes eligible published players on the thirty-minute cycle', async () => {
+test('a restored PPV deadline gives an uncovered game another look after fifteen minutes', async () => {
   const run = fixture();
   try {
     assert.deepEqual(await run.choices(), { ids: expected, working: 0 });
-    await run.refresh(30 * minute - 1);
+    await run.refresh(15 * minute - 1);
     assert.equal(run.detailReads, 0);
-    await run.refresh(30 * minute);
+    await run.refresh(15 * minute);
     assert.equal(run.detailReads, 1, 'Published eligible players must refresh before the original sixty-minute publication cap');
-    assert.equal(run.saved()?.nextEligibleAt, published.at + 60 * minute);
+    assert.equal(run.saved()?.nextEligibleAt, published.at + 30 * minute);
   } finally { await run.stop(); }
 });
 
@@ -97,13 +97,17 @@ test('a published player entering tomorrow eligibility adopts the active refresh
   } finally { await run.stop(); }
 });
 
-test('an empty eligible PPV page keeps its five-hour idle deadline', async () => {
+test('an empty PPV page for tomorrow gets another check every fifteen minutes', async () => {
   const run = fixture(published.at, true);
   try {
-    await run.refresh(30 * minute);
-    await run.refresh(4 * 60 * minute);
+    await run.refresh(15 * minute - 1);
     assert.equal(run.detailReads, 0);
-    assert.equal(run.saved()?.nextEligibleAt, published.at + 5 * 60 * minute);
+    await run.refresh(15 * minute);
+    assert.equal(run.detailReads, 1);
+    assert.equal(run.saved()?.nextEligibleAt, published.at + 30 * minute);
+    await run.refresh(4 * 60 * minute);
+    assert.equal(run.detailReads, 2);
+    assert.equal(run.saved()?.nextEligibleAt, published.at + (4 * 60 + 15) * minute);
     assert.deepEqual(await run.choices(), { ids: [], working: 0 });
   } finally { await run.stop(); }
 });

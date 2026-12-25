@@ -29470,32 +29470,6 @@
         "locator": {
           "provider": "catalog-stream",
           "gameId": "100",
-          "source": "streamed",
-          "eventUrl": "https://streamed.st/watch/away-home",
-          "eventId": "away-home",
-          "sourceName": "alpha",
-          "sourceId": "123",
-          "streamNo": 1,
-          "kickoff": 1792346400000,
-          "title": "Away at Home",
-          "teams": [
-            "Away",
-            "Home"
-          ]
-        }
-      },
-      "expected": [
-        "{\"provider\":\"catalog-stream\",\"gameId\":\"100\",\"source\":\"streamed\",\"eventUrl\":\"https://streamed.st/watch/away-home\",\"eventId\":\"away-home\",\"sourceName\":\"alpha\",\"sourceId\":\"123\",\"streamNo\":1,\"kickoff\":1792346400000,\"title\":\"Away at Home\",\"teams\":[\"Away\",\"Home\"]}",
-        true,
-        "browser"
-      ]
-    },
-    {
-      "operation": "locator-policy",
-      "input": {
-        "locator": {
-          "provider": "catalog-stream",
-          "gameId": "100",
           "source": "livesportpro",
           "eventUrl": "https://api.kultsport.com/api/matches/all#away-home",
           "eventId": "away-home",

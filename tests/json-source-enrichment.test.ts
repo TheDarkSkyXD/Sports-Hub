@@ -39,7 +39,7 @@ test('SportsFeed24 retains its catalog kickoff through detail enrichment and mat
 
 test('JSON catalog details cannot replace listing times with embedded HTML metadata',async()=>{
   const collector=createFixtureCollector();
-  for(const [id,name] of [['streamed','streamed.json'],['livesportpro','livesportpro.json'],
+  for(const [id,name] of [['livesportpro','livesportpro.json'],
     ['sportsbite','sportsbite.json']] as const){
     const listing=collector.parseListings(source(id),fixture(name),at);
     const observation=listing.observations[0];

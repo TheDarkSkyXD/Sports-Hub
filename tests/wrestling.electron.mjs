@@ -11,7 +11,7 @@ import { prepareDevelopmentElectron } from '../scripts/electron-runtime.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const output = path.join(root, '.scratch', 'wrestling');
 const profile = await mkdtemp(path.join(tmpdir(), 'sunday-room-wrestling-'));
-const expectedSources = ['livesportpro', 'ppv', 'streamed'];
+const expectedSources = ['livesportpro', 'ppv', 'rockyvideo'];
 const failures = [];
 const checks = [];
 const startedAt = new Date().toISOString();
@@ -169,16 +169,17 @@ try {
   } while (Date.now() < sourceDeadline);
   await writeFile(path.join(output, 'live-sources.json'), JSON.stringify(inventory, null, 2));
   assert.ok(sourceGame, 'The inventory must include the real SmackDown card');
-  assert.deepEqual(sourceGame.sourceLinks.map(link => link.sourceId).sort(), expectedSources,
-    'Streamed, LiveSportPro, and PPV must each map exactly one listing to SmackDown');
-  for (const link of sourceGame.sourceLinks) {
+  const expectedLinks = sourceGame.sourceLinks.filter(link => expectedSources.includes(link.sourceId));
+  assert.deepEqual(expectedLinks.map(link => link.sourceId).sort(), expectedSources,
+    'Each expected provider must map exactly one listing to SmackDown');
+  for (const link of expectedLinks) {
     assert.match(link.title, /WWE Friday Night Smackdown/i);
     assert.equal(link.evidence.kind, 'collected', `${link.sourceId} detail must resolve`);
     assert.ok(link.evidence.candidateIds.length, `${link.sourceId} detail must name a candidate`);
     assert.ok(sourceGame.candidates.some(candidate => candidate.sourceIds.includes(link.sourceId)),
       `${link.sourceId} must have a real resolved candidate`);
   }
-  checked('three exact live source links and resolved candidate records');
+  checked('SmackDown listings and resolved players from LiveSportPro, PPV, and RockyVideo');
 
   await page.getByRole('button', { name: 'Room settings', exact: true }).click();
   await page.getByRole('tab', { name: 'Sources', exact: true }).click();

@@ -14,6 +14,7 @@ test('browser and domain imports stay outside the football worker and adapters',
     ['components/probe.tsx','import "@/lib/football/runtime/client";'],
     ['app/page.tsx','import "@/lib/football/adapters/sources";'],
     ['components/probe.tsx','import "@/lib/playback-server";'],
+    ['components/probe.tsx','import "../native/collector/bridge.cjs";'],
     ['components/probe.tsx','import "@/lib/football/domain/matching";'],
     ['components/probe.tsx','import "@/lib/football/domain/sportsurge-catalog";'],
     ['components/probe.tsx','import "@/lib/playback/providers/streamcenter-player";'],
@@ -38,6 +39,9 @@ test('routes use the client or HTTP facade and the worker uses composition', asy
     ['lib/football/runtime/composition.ts','import "../adapters/store.ts";'],
     ['lib/football/adapters/sources.ts','import "../../playback/providers/streamcenter-player.ts";'],
     ['lib/playback/providers/streamcenter.ts','import "./streamcenter-player.ts";'],
+    ['lib/playback/probe.ts','import "../../native/collector/bridge.cjs";'],
+    ['lib/playback/public-http.ts','import "../../native/collector/bridge.cjs";'],
+    ['lib/stream-relay.ts','import "../native/collector/bridge.cjs";'],
   ]) assert.deepEqual(await boundaryMessages(path,source),[],`${path}: ${source}`);
 
   assert.deepEqual(await boundaryMessages('lib/football/runtime/coordinator.ts','import "../adapters/store.ts";'),[]);

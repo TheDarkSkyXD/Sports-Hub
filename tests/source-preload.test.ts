@@ -78,12 +78,12 @@ test('all fresh games and alternatives warm without check-sources, even beyond q
   }
 });
 
-test('explicit retry reaches an unavailable server after admitted siblings release a game slot',async()=>{
+test('explicit retry takes the next free live slot while the older sibling continues',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'source-retry-'));
   const match=game(0);
   let listed:Game=match;
   const calls:string[]=[];
-  const pending:{resolve:()=>void}[]=[];
+  const pending:{id:string;resolve:()=>void}[]=[],cancelled:string[]=[];
   const coordinator=createFootballCoordinator(join(dir,'state.sqlite'),{
     now:()=>at,sources:[{id:'fixture',url:'https://fixture.example/list',family:'fixture'}],
     readSchedule:async(source,time)=>({games:source.id==='nfl'?[listed]:[],at:time,league:source.league}),
@@ -97,8 +97,8 @@ test('explicit retry reaches an unavailable server after admitted siblings relea
       if(locator.playerId==='1'&&calls.filter(id=>id==='1').length===1)return {kind:'unavailable',reason:'upstream'};
       await new Promise<void>(resolve=>{
         const settle=()=>resolve();
-        pending.push({resolve:settle});
-        signal.addEventListener('abort',settle,{once:true});
+        pending.push({id:locator.playerId,resolve:settle});
+        signal.addEventListener('abort',()=>{cancelled.push(locator.playerId);settle();},{once:true});
       });
       return {kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}};
     },
@@ -113,19 +113,28 @@ test('explicit retry reaches an unavailable server after admitted siblings relea
         reply.snapshot.games[0].candidates.filter(candidate=>candidate.availability.kind==='checking').length===2;
     },()=>`game frontier did not fill after the first failure, ${state}, calls ${calls.length}`);
     assert.deepEqual(await coordinator.command({kind:'check-sources',gameIds:[match.id],retry:true}),{kind:'ok'});
-    const queued=await coordinator.command({kind:'sources'});
-    assert.equal(queued.kind,'sources');
-    if(queued.kind==='sources')assert.equal(queued.snapshot.games[0].candidates.find(candidate=>candidate.id==='candidate-0-0')?.availability.kind,'unavailable');
-    pending.shift()?.resolve();
+    assert.deepEqual(cancelled,[],'Bulk retry preserves admitted first attempts');
+    assert.equal(calls.filter(id=>id==='1').length,1,'Retry waits for a free slot');
+    pending.find(job=>job.id==='11')?.resolve();
     await waitFor(async()=>calls.filter(id=>id==='1').length===2,()=>`retry did not start, calls ${calls.slice(0,8).join(',')}`);
     assert.equal(calls[3],'1');
+    assert.deepEqual(cancelled,[],'The completed attempt and older sibling keep their evidence and turns');
+    const checking=await coordinator.command({kind:'sources'});
+    assert.ok(checking.kind==='sources');
+    assert.deepEqual(checking.snapshot.games[0].candidates.find(candidate=>candidate.id==='candidate-0-0')?.availability,
+      {kind:'checking',progress:{kind:'active',since:at}});
+    pending.find(job=>job.id==='1')?.resolve();
+    await waitFor(async()=>{
+      const reply=await coordinator.command({kind:'sources'});
+      return reply.kind==='sources'&&reply.snapshot.games[0].candidates.find(candidate=>candidate.id==='candidate-0-0')?.availability.kind==='playable';
+    },()=> 'The explicit retry must publish its completed proof');
     listed={...match,status:'post',lifecycle:'final',detail:'Final',finalObservedAt:at,graceEndsAt:at+300000};
     await coordinator.refresh(true);
     const finalSnapshot=await coordinator.command({kind:'sources'});
     assert.equal(finalSnapshot.kind,'sources');
     if(finalSnapshot.kind==='sources') {
-      assert.equal(finalSnapshot.snapshot.games.reduce((total,row)=>total+row.candidates.length,0),1);
-      assert.equal(finalSnapshot.snapshot.games[0].candidates[0].availability.kind,'playable');
+      assert.equal(finalSnapshot.snapshot.games.reduce((total,row)=>total+row.candidates.length,0),2);
+      assert.equal(finalSnapshot.snapshot.games[0].candidates.every(candidate=>candidate.availability.kind==='playable'),true);
     }
     const before=calls.length;
     await new Promise<void>(resolve=>setImmediate(resolve));

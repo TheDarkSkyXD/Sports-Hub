@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { CommandSchema, ReplySchema } from '../shared.ts';
+import { CommandSchema } from '../shared.ts';
 import { createFootballCoordinator } from './composition.ts';
 
 if (!parentPort) throw new Error('Football worker requires a parent port.');
@@ -34,7 +34,12 @@ port.on('message',async (input: unknown) => {
     return;
   }
   try {
-    const reply = ReplySchema.parse(await coordinator.command(parsed.data));
+    const {kind} = parsed.data;
+    const reply = 'snapshot' in envelope && envelope.snapshot === true &&
+      (kind === 'board' || kind === 'sources' || kind === 'room-sources')
+      ? await coordinator.snapshot(kind, 'ifNoneMatch' in envelope && typeof envelope.ifNoneMatch === 'string'
+        ? envelope.ifNoneMatch : undefined)
+      : await coordinator.command(parsed.data);
     port.postMessage({id:envelope.id,reply});
     if (parsed.data.kind === 'stop') { stopping=true; clearInterval(idleTimer); port.close(); }
   } catch {

@@ -11,7 +11,9 @@ import { provisionalLiveChannel, resolvedLiveChannelMatch } from '../lib/footbal
 import { detailIdentity } from '../lib/football/domain/source-policy.ts';
 import { createFootballCoordinator } from '../lib/football/runtime/composition.ts';
 import { validEventPagePair } from '../lib/playback/providers/event-page-policy.ts';
-import { parseScoreboard, validGameId } from '../lib/sunday.ts';
+import { validGameId } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
+import type { Game } from '../lib/football/shared.ts';
 
 const tipoff = Date.parse('2026-10-08T02:00:00Z');
 const teams = ['Golden State Warriors','Portland Trail Blazers'] as const;
@@ -23,7 +25,7 @@ const scoreboard = {events:[{
     {homeAway:'home',team:{id:'22',displayName:teams[1],shortDisplayName:'Trail Blazers',abbreviation:'POR'}},
   ]}],
 }]};
-const game = parseScoreboard(scoreboard,'nba')[0];
+const game: Game = {...parseScoreboard(scoreboard,'nba')[0],eventRef:{provider:'espn',league:'nba',id:'401914129'}};
 
 test('NBA schedule uses the basketball endpoint and a distinct ESPN game ID',async()=>{
   assert.equal(game.id,'nba-401914129');
@@ -97,9 +99,9 @@ test('NBA event page validators accept exact provider routes only',()=>{
   const meth='https://methstreams.st/event/ppv-golden-state-warriors-vs-portland-trail-blazers';
   assert.equal(validEventPagePair(meth,'https://fxtrend.st/event/ppv-golden-state-warriors-vs-portland-trail-blazers/core/1'),true);
   assert.equal(validEventPagePair(meth,'https://fxtrend.st/event/ppv-celtics-vs-cavaliers/core/1'),false);
-  const vip='https://vipbox.fm/onair/nba/portland-trail-blazers-vs-golden-state-warriors';
-  assert.equal(validEventPagePair(vip,'https://vipbox.fm/live/nba/portland-trail-blazers-vs-golden-state-warriors-1'),true);
-  assert.equal(validEventPagePair(vip,'https://vipbox.fm/live/nfl/portland-trail-blazers-vs-golden-state-warriors-1'),false);
+  const vip='https://vipbox.ga/onair/nba/portland-trail-blazers-vs-golden-state-warriors';
+  assert.equal(validEventPagePair(vip,'https://vipbox.ga/live/nba/portland-trail-blazers-vs-golden-state-warriors-1'),true);
+  assert.equal(validEventPagePair(vip,'https://vipbox.ga/live/nfl/portland-trail-blazers-vs-golden-state-warriors-1'),false);
   const strikeout='https://strikeout.im/nba/stream-portland-trail-blazers-vs-golden-state-warriors-live';
   assert.equal(validEventPagePair(strikeout,'https://strikeout.im/nba/1/portland-trail-blazers-vs-golden-state-warriors-stream'),true);
   assert.equal(validEventPagePair(strikeout,'https://strikeout.im/nfl/1/portland-trail-blazers-vs-golden-state-warriors-stream'),false);

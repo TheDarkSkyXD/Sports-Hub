@@ -30,6 +30,11 @@ await cp(addon.binary, path.join(collectorDirectory, addon.filename));
 await cp(addon.manifestFile, path.join(collectorDirectory, 'active.json'));
 await cp(addon.registry, path.join(collectorDirectory, 'source-registry.json'));
 await cp(path.resolve('native/collector/bridge.cjs'), path.join(collectorDirectory, 'bridge.cjs'));
+const decoder = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+for (const suffix of ['', '.LICENSE', '.README']) {
+  const relative = path.join('node_modules', 'ffmpeg-static', decoder + suffix);
+  await cp(path.resolve(relative), path.join(standalone, relative));
+}
 const bootstrap = `process.env.SUNDAY_ROOM_COLLECTOR_DIR ||= require('node:path').join(__dirname, 'native', 'collector');\n`;
 const launcher = `import './server.cjs';\n`;
 const originalServer = await readFile(server, 'utf8');

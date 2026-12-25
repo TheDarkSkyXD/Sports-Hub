@@ -19,8 +19,8 @@ const game = (id: string, league: Game['league'], partition: string, away: Game[
   away,home,status:'pre',lifecycle:'scheduled',detail:'Scheduled',redzone:false,
 });
 const games = [
-  game('1001','nfl','nfl',team('nfl:kc','Kansas City Chiefs'),team('nfl:buf','Buffalo Bills')),
-  game('1002','nfl','nfl',team('nfl:dal','Dallas Cowboys'),team('nfl:nyg','New York Giants')),
+  game('1001','nfl','nfl',team('espn:nfl:12','Kansas City Chiefs'),team('espn:nfl:2','Buffalo Bills')),
+  game('1002','nfl','nfl',team('espn:nfl:6','Dallas Cowboys'),team('espn:nfl:19','New York Giants')),
   game('ncaaf-2001','ncaaf','fbs',team('espn:ncaaf:84','Indiana Hoosiers'),team('espn:ncaaf:2509','Purdue Boilermakers')),
   game('ncaaf-2002','ncaaf','fcs',team('espn:ncaaf:147','Montana State Bobcats'),team('espn:ncaaf:70','Idaho Vandals')),
 ];

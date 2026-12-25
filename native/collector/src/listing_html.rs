@@ -123,6 +123,8 @@ fn live_tv(source: &ListingSource, body: &str, now: i64) -> ListingResult {
             raw_time: String::new(),
             observed_at: now,
             parser_version: 2,
+            sport: None,
+            event_ref: None,
             legacy_id: None,
             kickoff_lineage: None,
         });
@@ -263,6 +265,8 @@ fn nflstreams(source: &ListingSource, body: &str, now: i64) -> ListingResult {
             raw_time,
             observed_at: now,
             parser_version: 2,
+            sport: None,
+            event_ref: None,
             legacy_id: None,
             kickoff_lineage: None,
         };
@@ -296,141 +300,20 @@ fn nflstreams(source: &ListingSource, body: &str, now: i64) -> ListingResult {
     )
 }
 
-fn foxtrend(source: &ListingSource, body: &str, now: i64) -> ListingResult {
-    let doc = HtmlDoc::parse(body);
-    let mut observations = Vec::new();
-    let mut seen = HashSet::new();
-    let mut recognized = false;
-    for script in doc.select("script") {
-        let script = text(script);
-        if !script
-            .trim_start()
-            .starts_with("window.FOXTREND_SCHEDULE_BOOT = {")
-        {
-            continue;
-        }
-        let property = |name: &str| {
-            let value = script
-                .lines()
-                .find_map(|line| line.trim_start().strip_prefix(name))?;
-            serde_json::Deserializer::from_str(value.trim_start())
-                .into_iter::<serde_json::Value>()
-                .next()?
-                .ok()
-        };
-        let Some(hosts) = property("watchBaseByCat:") else {
-            continue;
-        };
-        if hosts["motor-sports"].as_str() != Some("https://foxiy.st") {
-            continue;
-        }
-        let Some(events) = property("events:") else {
-            continue;
-        };
-        let Some(days) = events["byDate"].as_object() else {
-            continue;
-        };
-        recognized = true;
-        for day in days.values() {
-            let Some(rows) = day["motor-sports"].as_array() else {
-                continue;
-            };
-            for row in rows {
-                if row["cat"].as_str() != Some("motor-sports") {
-                    continue;
-                }
-                let Some(path) = row["pathPart"].as_str() else {
-                    continue;
-                };
-                let Some(route) = cached_regex!(
-                    r"^([a-z0-9]+(?:-[a-z0-9]+)*)-nascar-(cup|truck)-series-([0-9]{10})$"
-                )
-                .expect("fixed FoxTrend route")
-                .captures(path) else {
-                    continue;
-                };
-                let Some(kickoff) = row["start"].as_i64().filter(|time| {
-                    route[3]
-                        .parse::<i64>()
-                        .ok()
-                        .and_then(|seconds| seconds.checked_mul(1000))
-                        == Some(*time)
-                }) else {
-                    continue;
-                };
-                let title = row["t"]
-                    .as_str()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if title.is_empty()
-                    || row["slug"].as_str() != Some(&route[1])
-                    || slug(&title) != route[1]
-                {
-                    continue;
-                }
-                let url = format!("https://foxiy.st/event/{path}");
-                let conflicting_card = doc
-                    .select("a.card.watch.card-sport-motor-sports")
-                    .into_iter()
-                    .any(|card| {
-                        let card_title = select(card, ".card-title")
-                            .first()
-                            .copied()
-                            .map(clean_text)
-                            .unwrap_or_default();
-                        let href = attr(card, "href");
-                        let label = attr(card, "aria-label");
-                        (href == Some(url.as_str())
-                            || card_title == title
-                            || label == Some(title.as_str()))
-                            && (href != Some(url.as_str())
-                                || card_title != title
-                                || label != Some(title.as_str()))
-                    });
-                if conflicting_card || !seen.insert(url.clone()) {
-                    continue;
-                }
-                observations.push(Observation {
-                    id: format!("{}:{}", source.id, digest(&url)),
-                    source_id: source.id.clone(),
-                    url,
-                    title,
-                    teams: None,
-                    league: Some(if &route[2] == "cup" {
-                        League::NascarCup
-                    } else {
-                        League::NascarTruck
-                    }),
-                    kickoff: Some(kickoff),
-                    ends_at: None,
-                    raw_time: kickoff.to_string(),
-                    observed_at: now,
-                    parser_version: 2,
-                    legacy_id: None,
-                    kickoff_lineage: None,
-                });
-            }
-        }
-    }
-    result(observations, recognized)
-}
-
 fn motorsports(source: &ListingSource, body: &str, now: i64) -> ListingResult {
     let doc = HtmlDoc::parse(body);
     let mut observations = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for row in doc.select("a.ev[data-start][href]") {
+    for row in doc.select("a.ev[data-start][href],a.gm[data-start][href]") {
         let title = attr(row, "title")
             .map(str::to_string)
-            .or_else(|| select(row, ".ev-t").first().copied().map(clean_text))
+            .or_else(|| select(row, ".ev-t,.gm-t").first().copied().map(clean_text))
             .unwrap_or_default();
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-        let section = closest(row, "section.lg")
+        let section = closest(row, "section.lg,section.cg")
             .and_then(|section| attr(section, "id"))
             .unwrap_or("");
-        let league = if pattern!(r"^g-lg-f1-\d{8}$", section) {
+        let league = if pattern!(r"^g-(?:cat|lg)-f1-\d{8}$", section) {
             Some(League::F1)
         } else if pattern!(r"^g-lg-nascar-truck-\d{8}$", section) {
             Some(League::NascarTruck)
@@ -478,17 +361,20 @@ fn motorsports(source: &ListingSource, body: &str, now: i64) -> ListingResult {
             raw_time: raw_time.to_string(),
             observed_at: now,
             parser_version: 2,
+            sport: None,
+            event_ref: None,
             legacy_id: None,
             kickoff_lineage: None,
         });
     }
-    let channels = doc.select("section.lg#g-247 a.ev.ev-plain[href]");
+    let channels =
+        doc.select("section.lg#g-247 a.ev.ev-plain[href],section.cg#g-247 a.gm.gm-plain[href]");
     let channel_only = doc.select("h1").iter().any(|heading| {
         let title = clean_text(*heading);
         title.starts_with("F1 ") && title.contains("Streams")
     }) && !channels.is_empty()
         && channels.iter().all(|channel| {
-            select(*channel, ".ev-chip")
+            select(*channel, ".ev-chip,.gm-chip")
                 .iter()
                 .any(|chip| clean_text(*chip) == "24/7")
                 && attr(*channel, "href")
@@ -496,7 +382,7 @@ fn motorsports(source: &ListingSource, body: &str, now: i64) -> ListingResult {
         });
     result(
         observations,
-        !doc.select("a.ev[data-start]").is_empty() || channel_only,
+        !doc.select("a.ev[data-start],a.gm[data-start]").is_empty() || channel_only,
     )
 }
 
@@ -509,7 +395,7 @@ fn first_attr(element: ElementRef<'_>, selector: &str, name: &str) -> Option<Str
 
 fn section_league(section: &str, hockey: bool, baseball: bool) -> Option<League> {
     if hockey {
-        if pattern!(r"^g-lg-nhl-\d{8}$", section) {
+        if pattern!(r"^g-(?:cat|lg)-nhl-\d{8}$", section) {
             Some(League::Nhl)
         } else {
             None
@@ -532,9 +418,8 @@ fn path_allowed(source_id: &str, path: &str) -> bool {
         "strikeout-nhl" => !path.starts_with("/nhl/"),
         "strikeout-mlb" => !path.starts_with("/mlb/"),
         "mlbbox-mlb" => !pattern!(r"^/mlb/[a-z0-9-]+-stream$", path),
-        "methstreams-nhl" | "crackstreams-nhl" | "methstreams-mlb" | "crackstreams-mlb" => {
-            !path.starts_with("/event/")
-        }
+        "methstreams-nhl" | "crackstreams-nhl" | "methstreams-mlb" | "crackstreams-mlb"
+        | "mlbbite-mlb" => !path.starts_with("/event/"),
         _ => false,
     } {
         return false;
@@ -600,9 +485,35 @@ fn general(
     .unwrap();
     for anchor in doc.select("a[href]") {
         let href = attr(anchor, "href").unwrap_or("");
+        if source.id == "methstreams-nhl" && anchor.value().classes().any(|class| class == "gc") {
+            let (Some(title), Some(kickoff), Ok(url)) = (
+                attr(anchor, "title"),
+                attr(anchor, "data-ts").and_then(parse_kickoff),
+                base.join(href),
+            ) else {
+                continue;
+            };
+            if crate::event_policy::nhlbite_slug(url.as_str())
+                == Some(&crate::detail_html::slug(title))
+                && let Some(row) = crate::published::observation(
+                    source,
+                    url.to_string(),
+                    title.into(),
+                    "nhl",
+                    Some(kickoff),
+                    now,
+                )
+            {
+                observations.push(row);
+            }
+            continue;
+        }
         let Ok(mut published) = base.join(href) else {
             continue;
         };
+        if source.id == "methstreams-nhl" && href.starts_with("/event/") {
+            let _ = published.set_host(Some("methstreams.st"));
+        }
         if source.family == "buffstream"
             && published.scheme() == "http"
             && published.host_str() == Some("ms.buffstream.io")
@@ -674,7 +585,10 @@ fn general(
         if wnba_event && !source.leagues.contains(&League::Wnba) {
             continue;
         }
-        let matchup = if matches!(source.id.as_str(), "methstreams-mlb" | "crackstreams-mlb") {
+        let matchup = if matches!(
+            source.id.as_str(),
+            "methstreams-mlb" | "crackstreams-mlb" | "mlbbite-mlb"
+        ) {
             cached_regex!(r"(?i)\s*\((?:ALDS|NLDS|ALCS|NLCS|World Series) Game \d+\)\s*$")
                 .unwrap()
                 .replace(&cleaned, "")
@@ -810,7 +724,10 @@ fn general(
             ""
         };
         let hockey_event = matches!(source.id.as_str(), "methstreams-nhl" | "crackstreams-nhl");
-        let baseball_event = matches!(source.id.as_str(), "methstreams-mlb" | "crackstreams-mlb");
+        let baseball_event = matches!(
+            source.id.as_str(),
+            "methstreams-mlb" | "crackstreams-mlb" | "mlbbite-mlb"
+        );
         let event_league = section_league(section, hockey_event, baseball_event);
         if (hockey_event || baseball_event) && event_league.is_none() {
             continue;
@@ -907,6 +824,8 @@ fn general(
             ends_at: None,
             observed_at: now,
             parser_version: 2,
+            sport: None,
+            event_ref: None,
             legacy_id,
             kickoff_lineage: None,
         });
@@ -941,7 +860,7 @@ fn general(
                 r"(?i)Not able to find any match/event on NCAAF today\.",
                 &body_text,
             ));
-    if known_empty || college_empty {
+    if known_empty || college_empty || crate::published::empty_board(&doc) {
         result(Vec::new(), true)
     } else if source.family == "unknown" {
         ListingResult {
@@ -951,21 +870,6 @@ fn general(
     } else {
         result(Vec::new(), false)
     }
-}
-
-fn crichd_event_url(value: &str) -> bool {
-    let Ok(url) = Url::parse(value) else {
-        return false;
-    };
-    value == url.as_str()
-        && url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && matches!(url.host_str(), Some("crichd.pk" | "m.crichd.pk"))
-        && pattern!(r"^/event/[a-z0-9]+(?:-[a-z0-9]+)*$", url.path())
 }
 
 fn crichd_title(value: &str) -> Option<(String, Option<[String; 2]>, Option<League>)> {
@@ -994,18 +898,18 @@ fn crichd(body: &str, now: i64) -> ListingResult {
     let mut observations = Vec::new();
     let mut seen = std::collections::HashMap::<String, (String, i64, String)>::new();
     let mut conflicting = false;
-    for anchor in doc.select("a[href*='/event/']") {
+    for anchor in doc.select("a[href*='/event/'],a[href*='/events/']") {
         let url = attr(anchor, "href").unwrap_or("");
-        if !crichd_event_url(url) {
+        let Some(slug) = crate::event_policy::crichd_event_slug(url) else {
             continue;
-        }
+        };
         let raw_time = select(anchor, ".data-countdown[data-start]")
             .first()
             .and_then(|item| attr(*item, "data-start"))
             .unwrap_or("");
         let kickoff = parse_kickoff(raw_time);
         if !pattern!(
-            r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$",
+            r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d{2}:\d{2})$",
             raw_time,
         ) || kickoff.is_none_or(|value| value < 946_684_800_000 || value > now + 7 * 86_400_000)
         {
@@ -1047,8 +951,7 @@ fn crichd(body: &str, now: i64) -> ListingResult {
         let Some((event_title, teams, league)) = parsed else {
             continue;
         };
-        let path = Url::parse(url).unwrap();
-        let id = format!("crichd:{}", path.path().trim_start_matches("/event/"));
+        let id = format!("crichd:{slug}");
         let key = (title, kickoff, url.to_string());
         if let Some(previous) = seen.get(&id) {
             if *previous != key {
@@ -1069,6 +972,8 @@ fn crichd(body: &str, now: i64) -> ListingResult {
             raw_time: raw_time.into(),
             observed_at: now,
             parser_version: 1,
+            sport: None,
+            event_ref: None,
             legacy_id: None,
             kickoff_lineage: None,
         });
@@ -1091,7 +996,6 @@ pub fn parse_html(
         (_, "linked-cards") => Some(crate::published::linked_cards(source, body, now)),
         (_, "microdata" | "wordpress") => Some(crate::published::cards(source, body, now)),
         (_, "legacy-schedule") => Some(crate::published::legacy(source, body, now)),
-        ("foxtrend", _) => Some(foxtrend(source, body, now)),
         ("livetv", _) => Some(live_tv(source, body, now)),
         ("nflstreams", _) => Some(nflstreams(source, body, now)),
         ("crichd", _) => Some(crichd(body, now)),
@@ -1101,7 +1005,7 @@ pub fn parse_html(
             Some(crate::types::SourceKind::Catalog | crate::types::SourceKind::BrowserCatalog)
         ) || matches!(
             source.id.as_str(),
-            "sportsbite" | "sportsfeed24" | "streamed" | "livesportpro"
+            "sportsbite" | "sportsfeed24" | "livesportpro"
         ) =>
         {
             None

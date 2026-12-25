@@ -34,6 +34,27 @@ function fixture(files: Record<string,string|Buffer>) {
   return {reads,closed:()=>closed,open:async()=>({root:resource('index.m3u8','playlist'),close(){closed++;}})};
 }
 
+test('probe rejects malformed playlists before following any media references', async () => {
+  for (const body of [
+    '#EXTM3U-other\n#EXTINF:4,\nsegment.ts',
+    '#EXTM3U\n#EXTINF:not-a-duration,\nsegment.ts',
+    playlist('#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-MEDIA-SEQUENCE:90\n'),
+    playlist('#EXT-X-BYTERANGE:\n'),
+  ]) {
+    const run = fixture({'index.m3u8': body, 'segment.ts': transportStream});
+    assert.deepEqual(await probeCandidate(locator, signal(), run.open), {kind: 'unavailable', reason: 'invalid-media'});
+    assert.equal(run.reads.length, 1);
+  }
+});
+
+test('probe rejects an MP4 signature with a declared box larger than the complete resource', async () => {
+  const truncated = Buffer.alloc(16);
+  truncated.writeUInt32BE(1024);
+  truncated.write('ftyp', 4);
+  const run = fixture({'index.m3u8': playlist(), 'segment.ts': truncated});
+  assert.deepEqual(await probeCandidate(locator, signal(), run.open), {kind: 'unavailable', reason: 'invalid-media'});
+});
+
 test('probe requires complete media rather than a successful manifest',async()=>{
   const good=fixture({'index.m3u8':playlist(),'segment.ts':transportStream});
   assert.deepEqual(await probeCandidate(locator,signal(),good.open),{kind:'playable',proof:'media'});

@@ -5,7 +5,7 @@ import { PartialListingReadError } from '../lib/football/domain/ports.ts';
 import { SCHEDULES, createFixtureSchedule } from '../lib/football/adapters/schedule.ts';
 import {enqueueSchedule,enqueueMembership} from './schedule-fixture.ts';
 import { matchObservation, mergeSchedulePartitions } from '../lib/football/domain/matching.ts';
-import { parseScoreboard } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import { GameSchema, ScheduleGameSchema, SessionSchema } from '../lib/football/shared.ts';
 import type { Game, Observation } from '../lib/football/shared.ts';
 
@@ -111,8 +111,8 @@ test('Buffstream upgrades published CFB team links while retaining uncertain kic
 
 test('all published VIP-family routes survive while unrelated routes do not', () => {
   const cases = [
-    ['vipbox-cfb','https://vipbox.fm/onair/ncaaf/montana-state-vs-idaho', (n:number)=>`/live/ncaaf/montana-state-vs-idaho-${n}`],
-    ['vipboxtv-cfb','https://www.vipboxtv.sk/cfb/montana-state-vs-idaho-stream-live',(n:number)=>`/cfb/${n}/stream-montana-state-vs-idaho-live`],
+    ['vipbox-cfb','https://vipbox.ga/onair/ncaaf/montana-state-vs-idaho', (n:number)=>`/live/ncaaf/montana-state-vs-idaho-${n}`],
+    ['vipboxtv-cfb','https://www.vipboxtv.st/cfb/montana-state-vs-idaho-stream-live',(n:number)=>`/cfb/${n}/stream-montana-state-vs-idaho-live`],
     ['strikeout-cfb','https://strikeout.im/college-football/stream-montana-state-vs-idaho-live',(n:number)=>`/college-football/${n}/montana-state-vs-idaho-stream`],
   ] as const;
   for (const [sourceId,url,server] of cases) {
@@ -252,12 +252,18 @@ test('shared TVApp catalog keeps dated match identities without treating mirror 
   const aliases = parseListings(source,JSON.stringify([{...row,id:'utah-state-troy-1739',
     title:'Utah State Aggies vs Troy Trojans',teams:{home:{name:'Utah State'},away:{name:'Troy'}},date:now-5*3600000}]),now);
   assert.equal(aliases.outcome,'parsed');
-  assert.deepEqual(aliases.observations[0].teams,['Utah State Aggies','Troy Trojans']);
+  assert.deepEqual(aliases.observations[0].teams,['Utah State','Troy']);
   assert.equal(aliases.observations[0].kickoff,now-5*3600000);
+  const scheduled={...game('ncaaf-1',team('espn:ncaaf:2653','Troy Trojans'),team('espn:ncaaf:328','Utah State Aggies')),
+    date:new Date(now-5*3600000).toISOString()};
+  assert.deepEqual(matchObservation(aliases.observations[0],[scheduled],now),{kind:'matched',gameId:'ncaaf-1'});
   const contradictory = parseListings(source,JSON.stringify([{...row,id:'conflicting-1740',
     title:'Ole Miss Rebels vs Florida Gators',teams:{home:{name:'Houston Cougars'},away:{name:'Georgia Southern Eagles'}}}]),now);
   assert.equal(contradictory.outcome,'parsed');
-  assert.equal(contradictory.observations[0].teams,null);
+  assert.deepEqual(contradictory.observations[0].teams,['Houston Cougars','Georgia Southern Eagles']);
+  assert.equal(matchObservation(contradictory.observations[0],[
+    game('ncaaf-2',team('espn:ncaaf:57','Florida Gators'),team('espn:ncaaf:145','Ole Miss Rebels')),
+  ],now).kind,'unmatched');
 });
 
 test('PPV catalog admits college and NFL games, excludes CFL and channels, and inherits parent kickoff', () => {
@@ -299,6 +305,7 @@ test('StreamCenter published JSON events create exact ESPN-bound source locators
   assert.deepEqual(candidates[0].locator,{provider:'streamcenter',eventId:'401856699',linkId:stream.id});
   assert.deepEqual(compatiblePlayers('ncaaf-401856700',result.observations[0],detail),[]);
   assert.deepEqual(compatiblePlayers('ncaaf-401856699',result.observations[0],JSON.stringify({event,streams:[{...stream,embedUrl:'https://attacker.test/embed/ch52.php'}]})),[]);
+  assert.equal(compatiblePlayers('ncaaf-401856699',result.observations[0],JSON.stringify({event,streams:[{...stream,embedUrl:'https://streamec.st/embed/ch52.php'}]})).length,1);
   assert.equal(compatiblePlayers('ncaaf-401856699',result.observations[0],JSON.stringify({event,streams:[{...stream,webUrl:watch+'-other'}]})).length,0);
 });
 

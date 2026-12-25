@@ -124,7 +124,41 @@ function fixture(options: { game?: Game; count?: number; persistable?: boolean; 
   };
 }
 
-test('a working feed starts renewing at twenty-five minutes while playback keeps its route', async () => {
+test('a fresh confirmation ranks by provider and playback time without switching an open player', async () => {
+  const run = fixture({ count: 2 });
+  const coordinator = run.start();
+  try {
+    await run.refresh(coordinator, 0);
+    run.hold();
+    await run.refresh(coordinator, 30 * 60_000);
+    const open = (initialCandidateId?: string) => coordinator.command({kind:'open',gameId:live.id,manual:false,initialCandidateId});
+    const active = await open('route-0');
+    assert.ok(active.kind === 'playback');
+    for (const [id, resolutionMs, decodeMs] of [['100',4000,2200],['101',500,3000]] as const) {
+      run.release(id,{kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:decodeMs,
+        observedMs:2000,mediaAdvanceMs:2000,presentedFrames:60},
+        timings:{path:'progressive',resolutionMs,decodeMs}});
+    }
+    await drain();
+    const automatic = await open();
+    assert.ok(automatic.kind === 'playback');
+    assert.equal(automatic.playback.session.candidateId,'route-1');
+    const selected = await open('route-0');
+    assert.ok(selected.kind === 'playback');
+    assert.equal(selected.playback.session.candidateId,'route-0');
+    const same = await coordinator.command({kind:'session',sessionId:active.playback.session.id,generation:0,
+      failure:false,retry:false});
+    assert.ok(same.kind === 'session');
+    assert.equal(same.session.candidateId,'route-0');
+    assert.equal(same.session.generation,0);
+    run.setClock(40 * 60_000);
+    const expired = await open();
+    assert.ok(expired.kind === 'playback');
+    assert.equal(expired.playback.session.candidateId,'route-0');
+  } finally { await run.stop(coordinator); }
+});
+
+test('a working feed starts renewing at thirty minutes while playback keeps its route', async () => {
   const run = fixture();
   const coordinator = run.start();
   try {
@@ -134,13 +168,13 @@ test('a working feed starts renewing at twenty-five minutes while playback keeps
     assert.deepEqual(run.calls, ['100']);
     await run.refresh(coordinator, 300_000);
     assert.deepEqual(run.calls, ['100'], 'A verified feed must not be checked again after only five minutes');
-    await run.refresh(coordinator, 1_499_999);
+    await run.refresh(coordinator, 1_799_999);
     assert.deepEqual(run.calls, ['100']);
     const opened = await coordinator.command({ kind: 'open', gameId: live.id, manual: false });
     assert.ok(opened.kind === 'playback');
     assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
       { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at });
-    await run.refresh(coordinator, 1_500_000);
+    await run.refresh(coordinator, 1_800_000);
     assert.deepEqual(run.calls, ['100', '100']);
     assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
       { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at });
@@ -155,27 +189,55 @@ test('a working feed starts renewing at twenty-five minutes while playback keeps
     run.release('100', { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4} });
     await drain();
     assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
-      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 1_500_000 });
+      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 1_800_000 });
     assert.equal(run.rows().length, 1);
   } finally { await run.stop(coordinator); }
 });
 
-test('a working feed renews before its proof expires without extending stale proof', async () => {
+test('an admitted working route stays selectable while waiting for a verifier without extending its deadline', async () => {
+  const run = fixture({ count: 3 });
+  const coordinator = run.start();
+  try {
+    await run.refresh(coordinator, 0);
+    run.hold();
+    await run.refresh(coordinator, 30 * 60_000);
+    assert.equal(run.pending.size, 2);
+    const snapshot = await run.snapshot(coordinator);
+    assert.equal(snapshot.checks.queued, 1);
+    const waiting = [100, 101, 102].find(id => !run.pending.has(String(id)));
+    assert.ok(waiting);
+    const candidateId = 'route-' + (waiting - 100);
+    await run.refresh(coordinator, 30 * 60_000 + 11_000);
+    const selected = await coordinator.command({kind:'open',gameId:live.id,manual:false,initialCandidateId:candidateId});
+    assert.equal(selected.kind,'playback');
+    const current = (await run.snapshot(coordinator)).games[0].candidates.find(row => row.id === candidateId);
+    assert.ok(current?.availability.kind === 'playable');
+    assert.equal(current.availability.checkedAt,at);
+    await run.refresh(coordinator,31 * 60_000);
+    assert.equal((await run.snapshot(coordinator)).games[0].workingChoiceCount,0);
+  } finally { await run.stop(coordinator); }
+});
+
+test('an active renewal keeps its route selectable for at most one minute without changing its proof', async () => {
   const run = fixture();
   const coordinator = run.start();
   try {
     await run.refresh(coordinator, 0);
     run.hold();
     await run.refresh(coordinator, 25 * 60_000);
+    assert.deepEqual(run.calls, ['100']);
+    await run.refresh(coordinator, 30 * 60_000);
     assert.deepEqual(run.calls, ['100', '100']);
     let game = (await run.snapshot(coordinator)).games[0];
     assert.equal(game.workingChoiceCount, 1);
     assert.equal(game.candidates[0].availability.kind, 'playable');
-    await run.refresh(coordinator, 30 * 60_000 - 1);
+    await run.refresh(coordinator, 31 * 60_000 - 1);
+    const selected = await coordinator.command({ kind: 'open', gameId: live.id, manual: false });
+    assert.equal(selected.kind, 'playback');
     game = (await run.snapshot(coordinator)).games[0];
     assert.equal(game.workingChoiceCount, 1);
     assert.equal(game.candidates[0].availability.kind, 'playable');
-    await run.refresh(coordinator, 30 * 60_000);
+    await run.refresh(coordinator, 31 * 60_000);
     game = (await run.snapshot(coordinator)).games[0];
     assert.equal(game.workingChoiceCount, 0);
     assert.equal(game.candidates[0].availability.kind, 'checking');
@@ -190,12 +252,12 @@ test('a playable route without durable proof is still rechecked at the saved int
     assert.equal(run.rows().length, 0);
     assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
       { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at });
-    await run.refresh(coordinator, 1_499_999);
+    await run.refresh(coordinator, 1_799_999);
     assert.deepEqual(run.calls, ['100']);
-    await run.refresh(coordinator, 1_500_000);
+    await run.refresh(coordinator, 1_800_000);
     assert.deepEqual(run.calls, ['100', '100']);
     assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
-      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 1_500_000 });
+      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 1_800_000 });
     assert.equal(run.rows().length, 0);
   } finally { await run.stop(coordinator); }
 });
@@ -216,7 +278,7 @@ for (const daysUntilKickoff of [0, 1]) for (const phase of ['queued', 'active', 
       assert.equal(run.pending.size, phase === 'queued' ? 0 : 2);
       const targetRoute = 'route-0';
       assert.equal((await run.snapshot(coordinator)).games[0].candidates.find(row => row.id === targetRoute)?.availability.kind,
-        'checking');
+        'playable');
       if (phase === 'deferred') {
         run.release('100', { kind: 'deferred', retryAfterMs: 30_000 });
         await drain();
@@ -350,8 +412,9 @@ test('a failed recheck removes durable proof and the route recovers on its next 
     assert.equal(run.rows().length, 1);
     run.hold();
     await run.refresh(coordinator, 1_800_000);
-    assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
-      { kind: 'checking', progress:{kind:'active',since:at+1_800_000} });
+    const renewing = (await run.snapshot(coordinator)).games[0].candidates[0].availability;
+    assert.equal(renewing.kind, 'playable');
+    assert.equal(renewing.checkedAt, at);
     run.release('100', { kind: 'unavailable', reason: 'invalid-media' });
     await drain();
     assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
@@ -396,16 +459,39 @@ test('a deferred recheck keeps its route for retry without claiming fresh playba
   } finally { await run.stop(coordinator); }
 });
 
+test('advancing playback postpones renewal of the watched route without postponing other feeds', async () => {
+  const run = fixture({ count: 2 });
+  const coordinator = run.start();
+  try {
+    await run.refresh(coordinator, 0);
+    await run.refresh(coordinator, 29 * 60_000);
+    const opened = await coordinator.command({kind:'open',gameId:live.id,initialCandidateId:'route-0',manual:false});
+    assert.ok(opened.kind === 'playback');
+    const {id, candidateId, generation} = opened.playback.session;
+    const reply = await coordinator.command({kind:'playback-evidence',sessionId:id,candidateId,generation,
+      evidence:{kind:'advancing-video',version:1,startupMs:1200,observedMs:2200,mediaAdvanceMs:2200,presentedFrames:66}});
+    assert.equal(reply.kind, 'ok');
+    await run.refresh(coordinator, 30 * 60_000);
+    assert.deepEqual(run.calls, ['100', '101', '101']);
+    const continuing = await coordinator.command({kind:'authorize',sessionId:id,candidateId,generation});
+    assert.equal(continuing.kind, 'authorized');
+    await run.refresh(coordinator, 59 * 60_000 - 1);
+    assert.deepEqual(run.calls, ['100', '101', '101']);
+    await run.refresh(coordinator, 59 * 60_000);
+    assert.deepEqual(run.calls, ['100', '101', '101', '100']);
+  } finally { await run.stop(coordinator); }
+});
+
 test('decoded playback wins over an active working-feed recheck', async () => {
   const run = fixture();
   const coordinator = run.start();
   try {
     await run.refresh(coordinator, 0);
-    await run.refresh(coordinator, 1_499_999);
+    await run.refresh(coordinator, 1_799_999);
     const opened = await coordinator.command({ kind: 'open', gameId: live.id, manual: false });
     assert.ok(opened.kind === 'playback');
     run.hold();
-    await run.refresh(coordinator, 1_500_000);
+    await run.refresh(coordinator, 1_800_000);
     assert.deepEqual(run.calls, ['100', '100']);
     const session = opened.playback.session;
     const reply = await coordinator.command({ kind: 'playback-evidence', sessionId: session.id,
@@ -414,7 +500,7 @@ test('decoded playback wins over an active working-feed recheck', async () => {
     run.release('100', { kind: 'unavailable', reason: 'invalid-media' });
     await drain();
     assert.deepEqual((await run.snapshot(coordinator)).games[0].candidates[0].availability,
-      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:100,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 1_500_000 });
+      { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:100,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}, checkedAt: at + 1_800_000 });
     assert.equal(run.rows().length, 1);
   } finally { await run.stop(coordinator); }
 });
@@ -453,27 +539,45 @@ test('decoded playback removes its queued recheck while other due routes proceed
   } finally { await run.stop(coordinator); }
 });
 
-test('automatic discovery and restart preserve twenty-five-minute media rechecks', async () => {
+test('automatic discovery and restart preserve thirty-minute media rechecks', async () => {
   const run = fixture();
   let coordinator = run.start();
   try {
     await run.refresh(coordinator, 0);
     assert.equal(run.rows().length, 1);
-    await run.refresh(coordinator, 1_499_999);
+    await run.refresh(coordinator, 1_799_999);
     assert.equal(run.calls.length, 1);
-    await run.refresh(coordinator, 1_500_000);
+    await run.refresh(coordinator, 1_800_000);
     assert.equal(run.calls.length, 2);
-    await run.refresh(coordinator, 2_999_999);
+    await run.refresh(coordinator, 3_599_999);
     assert.equal(run.calls.length, 2);
-    await run.refresh(coordinator, 3_000_000);
+    await run.refresh(coordinator, 3_600_000);
     assert.equal(run.calls.length, 3);
     await coordinator.stop();
     coordinator = run.start();
-    await run.refresh(coordinator, 4_499_999);
+    await run.refresh(coordinator, 5_399_999);
     assert.equal(run.calls.length, 3);
-    await run.refresh(coordinator, 4_500_000);
+    await run.refresh(coordinator, 5_400_000);
     assert.equal(run.calls.length, 4);
   } finally { await run.stop(coordinator); }
+});
+
+test('maintenance waiting outside the bounded queue is not reported as queued', async () => {
+  const run = fixture({count:270});
+  const coordinator=run.start();
+  try {
+    await run.refresh(coordinator,0);
+    for(let round=0;run.calls.length<270&&round<300;round++)await drain();
+    assert.equal(run.calls.length,270);
+    run.hold();
+    await run.refresh(coordinator,1_800_000);
+    const snapshot=await run.snapshot(coordinator);
+    assert.equal(snapshot.checks.queued,256);
+    assert.equal(snapshot.games[0].workingChoiceCount,snapshot.checks.queued+snapshot.checks.active);
+    const waiting=snapshot.games[0].candidates.filter(candidate=>candidate.availability.kind==='checking');
+    assert.equal(waiting.length,270-snapshot.games[0].workingChoiceCount);
+    assert.ok(waiting.every(row=>row.availability.kind==='checking'&&row.availability.progress.kind==='deferred'));
+  } finally {await run.stop(coordinator);}
 });
 
 test('a full maintenance queue eventually checks both working and failed routes', async () => {
@@ -488,14 +592,19 @@ test('a full maintenance queue eventually checks both working and failed routes'
     await run.refresh(coordinator, 1_800_000);
     for(let round=0;run.pending.size<2&&round<20;round++)await drain();
     assert.equal(run.pending.size, 2);
-    const queued = (await run.snapshot(coordinator)).games[0].candidates;
-    assert.equal(queued.filter(row => row.availability.kind === 'checking' && row.availability.progress.kind === 'queued').length, 133);
-    assert.equal(queued.filter(row => row.availability.kind === 'unavailable').length, 135);
+    const snapshot = await run.snapshot(coordinator);
+    assert.equal(snapshot.games[0].workingChoiceCount, 135);
+    assert.equal(snapshot.games[0].candidates.filter(row => row.availability.kind === 'unavailable').length, 135);
+    assert.equal(snapshot.checks.queued, 133, 'two of the 135 working routes are already active');
     for (let round = 0; round < 280 && (run.calls.length < 540 || run.pending.size > 0); round++) {
       for (const id of [...run.pending.keys()]) run.release(id, { kind: 'playable', proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4} });
       await drain();
     }
     assert.equal(run.calls.length, 540);
+    const attempts = new Map<string, number>();
+    for (const id of run.calls) attempts.set(id, (attempts.get(id) ?? 0) + 1);
+    assert.equal(attempts.size, 270);
+    assert.deepEqual([...new Set(attempts.values())], [2]);
     assert.equal(run.calls.filter(id => id === '100').length, 2);
     assert.equal(run.calls.filter(id => id === '369').length, 2);
     assert.equal((await run.snapshot(coordinator)).games[0].workingChoiceCount, 270);

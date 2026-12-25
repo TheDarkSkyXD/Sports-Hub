@@ -95,7 +95,7 @@ test('observed media preserves captured headers, ranges, cross-origin children, 
     for (const url of ['http://media.example/segment.ts', 'https://127.0.0.1/segment.ts', 'https://user@media.example/segment.ts']) {
       assert.equal((await read(url)).status, 404);
     }
-    for (const range of ['bytes=4-3', 'bytes=-0', 'bytes=-', 'bytes=0-1,3-4']) {
+    for (const range of ['bytes=4-3', 'bytes=-0', 'bytes=-', 'bytes=0-1,3-4', 'bytes=18446744073709551616-']) {
       assert.equal((await read('https://media.example/segment.ts', range)).status, 404);
     }
     for (const range of ['bytes=0-', 'bytes=-4']) {

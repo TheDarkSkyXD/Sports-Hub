@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {runInNewContext,runInThisContext} from 'node:vm';
 import test from 'node:test';
+import {PlayerStateSchema} from '../lib/desktop-player.ts';
 import verificationPolicy from '../lib/playback/verification-policy.json' with {type:'json'};
 
 const file=new URL('../desktop/isolated-player.cjs',import.meta.url);
@@ -17,10 +18,11 @@ function ipcHarness(){
     removeHandler:(name:string)=>{handlers.delete(name);}};
   return {handlers,ipcMain};
 }
-function harness({purpose='viewing',load,chromeLoad,onLoad,ipc,evaluate}:{purpose?:'viewing'|'verification';load?:Promise<void>;chromeLoad?:Promise<void>;ipc?:ReturnType<typeof ipcHarness>;evaluate?:(source:string)=>unknown;
+function harness({purpose='viewing',load,chromeLoad,onLoad,ipc,evaluate,mainScript}:{mainScript?:(source:string)=>unknown;purpose?:'viewing'|'verification';load?:Promise<void>;chromeLoad?:Promise<void>;ipc?:ReturnType<typeof ipcHarness>;evaluate?:(source:string)=>unknown;
   onLoad?:(layout:{bounds:object;visible:boolean})=>void}={}){
   const sessions:Session[]=[];
   const views:View[]=[];
+  const loadingViews:View[]=[];
   let valid=true;
   let authorize:Promise<boolean>|undefined;
   let poll:(()=>void)|undefined;
@@ -36,7 +38,7 @@ function harness({purpose='viewing',load,chromeLoad,onLoad,ipc,evaluate}:{purpos
     executeJavaScript:async(source:string,gesture=false)=>{scripts.push({source,gesture});if(evaluate)return evaluate(source);return source.includes('"command":')?
       commandResult??{kind:'control',result:{kind:'applied'},presentation}:{...sample,...(presentation?{presentation}:{})};}};
   const main={url:player.url,framesInSubtree:[child],isDestroyed:()=>false,
-    executeJavaScript:async()=>({kind:'frame',url:child.url})};
+    executeJavaScript:async(source:string)=>mainScript?mainScript(source):({kind:'frame',url:child.url})};
   child.parent=main;
   class Session extends EventEmitter {
     cookies:string[]=[];workers=true;cleanup:Promise<void>|undefined;
@@ -61,7 +63,7 @@ function harness({purpose='viewing',load,chromeLoad,onLoad,ipc,evaluate}:{purpos
       setWebRTCIPHandlingPolicy:(value:string)=>{this.policy=value;},
       setAudioMuted:(value:boolean)=>{this.muted=value;},
       setWindowOpenHandler:(handler:()=>object)=>{assert.deepEqual(handler(),{action:'deny'});},
-      loadURL:async(url:string)=>{this.loaded=url;this.webContents.mainFrame.url=url;if(this.prefs.preload)await chromeLoad;
+      loadURL:async(url:string)=>{this.loaded=url;this.webContents.mainFrame.url=url;if(this.prefs.backgroundThrottling===true)return;if(this.prefs.preload)await chromeLoad;
         else{assert.equal(this.policy,'disable_non_proxied_udp');onLoad?.(this);await load;}},
       executeJavaScript:async()=>null,
       send:(_channel:string,value:unknown)=>{chromeStates.push(value);},
@@ -69,13 +71,14 @@ function harness({purpose='viewing',load,chromeLoad,onLoad,ipc,evaluate}:{purpos
       close:()=>{this.closed=true;this.webContents.emit('destroyed');},
       focus:()=>{this.focuses++;},
     });
-    constructor(prefs:Record<string,unknown>){this.prefs=prefs;if(!prefs.preload)this.webContents.mainFrame=main;views.push(this);}
+    constructor(prefs:Record<string,unknown>){this.prefs=prefs;if(prefs.backgroundThrottling===true)loadingViews.push(this);else{if(!prefs.preload)this.webContents.mainFrame=main;views.push(this);}}
     setBounds(value:typeof this.bounds){this.bounds=value;}
     setBackgroundColor(value:string){this.background=value;}
     setVisible(value:boolean){this.visible=value;}
   }
   const children:View[]=[];
   const hostContents=Object.assign(new EventEmitter(),{session:{},mainFrame:{url:'http://127.0.0.1:9000/'},isDestroyed:()=>false,
+    focus(){},
     executeJavaScript:async(source:string,gesture:boolean)=>{gestures.push({source,gesture});return true;},send(_channel:string,value:unknown){states.push(value);}});
   const host=Object.assign(new EventEmitter(),{webContents:hostContents,isDestroyed:()=>false,
     getContentBounds:()=>({x:0,y:0,width:900,height:600}),
@@ -92,7 +95,7 @@ function harness({purpose='viewing',load,chromeLoad,onLoad,ipc,evaluate}:{purpos
   });
   factory.registerHost(host,'http://127.0.0.1:9000',purpose);
   const event={sender:hostContents,senderFrame:hostContents.mainFrame};
-  return {factory,host,event,sessions,views,states,child,main,scripts,chromeStates,gestures,children,handlers,
+  return {factory,host,event,sessions,views,loadingViews,states,child,main,scripts,chromeStates,gestures,children,handlers,
     async ready(view:View){return handlers.get('sunday-player-controls:ready')?.({sender:view.webContents,senderFrame:view.webContents.mainFrame});},
     async dispatch(view:View,value:unknown){const handler=handlers.get('sunday-player-controls:dispatch');assert.ok(handler);return handler({sender:view.webContents,senderFrame:view.webContents.mainFrame},value);},
     setPresentation(value:unknown){presentation=value;},
@@ -100,6 +103,44 @@ function harness({purpose='viewing',load,chromeLoad,onLoad,ipc,evaluate}:{purpos
     async advance(time:number,frames:number){sample={...sample,time,frames};poll?.();for(let turn=0;turn<12;turn++)await Promise.resolve();},
     pendingAuthorization(value:Promise<boolean>){authorize=value;},invalidate(){valid=false;}};
 }
+
+test('the selected StreamFree player gets one Play request only when it owns the visible video', async () => {
+  for (const mode of ['selected', 'foreign', 'moved', 'paused', 'other-site'] as const) {
+    const url = mode === 'other-site' ? player.url : 'https://strmfree.st/embed/hockey/chicago-blackhawks-vs-ottawa-senators1080p';
+    const published = {url, referer: 'https://strmfree.pk/api/v1/streams'};
+    let starts = 0;
+    const video = {
+      tagName: 'VIDEO', isConnected: true, parentElement: null, paused: true, seeking: false, readyState: 0,
+      ended: false, currentTime: 0, videoWidth: 0, videoHeight: 0, muted: true, getAttribute: () => null,
+      querySelectorAll: () => [], checkVisibility: () => true, style: {setProperty() {}},
+      getBoundingClientRect: () => ({left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360}),
+      play: async () => {}, pause() {},
+    };
+    const page = {documentElement: {}, readyState: 'complete', elementFromPoint: () => null,
+      querySelectorAll: (selector: string) => selector === 'video, iframe' ? [video] : []};
+    const jwplayer = () => ({
+      getContainer: () => ({contains: (node: unknown) => mode !== 'foreign' && node === video}),
+      getState: () => 'idle',
+      play() { starts++; },
+    });
+    const h = harness({mainScript: script => runInNewContext(script, {
+      document: page, window: {jwplayer}, location: {href: mode === 'moved' ? player.url : url},
+      getComputedStyle: () => ({display:'block', visibility:'visible', opacity:'1'}),
+    })});
+    try {
+      const capability = await h.factory.offer({target, player: published});
+      await h.factory.mount(h.event, {capability});
+      await h.factory.update(h.event, {capability, playing: mode !== 'paused', visible: true,
+        bounds: {x: 0, y: 0, width: 640, height: 360}});
+      await h.advance(0, 0);
+      await h.advance(0, 0);
+      assert.equal(starts, mode === 'selected' ? 1 : 0, mode);
+      assert.equal(h.states.some(state => hasKind(state, 'decoded')), false);
+    } finally {
+      await h.factory.stop();
+    }
+  }
+});
 
 function mediaFixture(rejections=0){
   let plays=0;
@@ -111,7 +152,7 @@ function mediaFixture(rejections=0){
     pause(){video.paused=true;},requestPictureInPicture:async()=>{page.pictureInPictureElement=video;}};
   const page={documentElement:{inert:false},pictureInPictureEnabled:true,pictureInPictureElement:null as typeof video|null,
     async exitPictureInPicture(){page.pictureInPictureElement=null;},
-    querySelectorAll:(selector:string)=>selector.startsWith('#')?[]:[video]};
+    querySelectorAll:(selector:string)=>selector.startsWith('#')||!video.isConnected?[]:[video]};
   const h=harness({evaluate:source=>runInNewContext(source,{document:page,window:{},
     getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'})})});
   return {...h,video,page,plays:()=>plays};
@@ -134,6 +175,20 @@ async function provedMedia(h:ReturnType<typeof mediaFixture>,tick:(ms:number)=>v
   return capability;
 }
 
+test('a recovered isolated player confirms sustained video once without reopening the player',async context=>{
+  context.mock.timers.enable({apis:['Date','setTimeout']});
+  const h=mediaFixture(),tick=(ms:number)=>context.mock.timers.tick(ms);
+  const confirmations=()=>h.states.filter(state=>hasKind(state,'decoded')).length;
+  try{
+    await provedMedia(h,tick);
+    await sampleMedia(h,tick,130,true);
+    assert.equal(confirmations(),2);
+    await sampleMedia(h,tick,130,true);
+    assert.equal(confirmations(),2);
+    assert.equal(h.views.length,1);
+  }finally{await h.factory.stop();}
+});
+
 for(const frozen of ['time-and-frames','frames'] as const)test(`proved native ${frozen} freeze fails once after fifteen seconds`,async context=>{
   context.mock.timers.enable({apis:['Date','setTimeout']});
   const h=mediaFixture(),tick=(ms:number)=>context.mock.timers.tick(ms);
@@ -146,7 +201,7 @@ for(const frozen of ['time-and-frames','frames'] as const)test(`proved native ${
     assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
     if(frozen==='frames')h.video.currentTime+=0.5;
     await sampleMedia(h,tick,1);
-    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream'}]);
+    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream',released:true}]);
     assert.equal(h.views[0].closed,true);
     await sampleMedia(h,tick,4);
     assert.equal(h.states.filter(state=>hasKind(state,'failed')).length,1);
@@ -167,8 +222,67 @@ for(const stalled of ['buffering','rejected-resume'] as const)test(`proved nativ
     await sampleMedia(h,tick,29);
     assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
     await sampleMedia(h,tick,1);
-    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream'}]);
+    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream',released:true}]);
     assert.equal(h.views[0].closed,true);
+  }finally{await h.factory.stop();}
+});
+
+for(const missing of ['video','nested-frame','null-selection','sampling-error','invalid-counters'] as const)test(`proved native ${missing} loss fails once after fifteen seconds`,async context=>{
+  context.mock.timers.enable({apis:['Date','setTimeout']});
+  const h=mediaFixture(),tick=(ms:number)=>context.mock.timers.tick(ms);
+  try{
+    const capability=await provedMedia(h,tick);
+    if(missing==='video')h.video.isConnected=false;
+    else if(missing==='nested-frame')h.main.framesInSubtree=[];
+    else if(missing==='null-selection')h.main.url='https://embed.st/embed/basketball/game/2';
+    else if(missing==='sampling-error')h.child.executeJavaScript=async()=>{throw new Error('Fixture frame execution failed');};
+    else h.video.frames=NaN;
+    await sampleMedia(h,tick,29);
+    assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
+    await sampleMedia(h,tick,1);
+    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream',released:true}]);
+    assert.equal(h.views[0].closed,true);
+    await sampleMedia(h,tick,4);
+    assert.equal(h.states.filter(state=>hasKind(state,'failed')).length,1);
+    assert.equal(h.views.length,1);
+  }finally{await h.factory.stop();}
+});
+
+for(const missing of ['video','nested-frame','null-selection','sampling-error'] as const)test(`transient native ${missing} loss does not count as positive progress`,async context=>{
+  context.mock.timers.enable({apis:['Date','setTimeout']});
+  const h=mediaFixture(),tick=(ms:number)=>context.mock.timers.tick(ms);
+  try{
+    const capability=await provedMedia(h,tick),evaluate=h.child.executeJavaScript;
+    await sampleMedia(h,tick,20);
+    if(missing==='video')h.video.isConnected=false;
+    else if(missing==='nested-frame')h.main.framesInSubtree=[];
+    else if(missing==='null-selection')h.main.url='https://embed.st/embed/basketball/game/2';
+    else h.child.executeJavaScript=async()=>{throw new Error('Fixture frame execution failed');};
+    await sampleMedia(h,tick,4);
+    h.video.isConnected=true;h.main.framesInSubtree=[h.child];h.main.url=player.url;h.child.executeJavaScript=evaluate;
+    await sampleMedia(h,tick,5);
+    assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
+    assert.equal(h.views[0].closed,false,'A short disappearance must leave time for playback to recover');
+    await sampleMedia(h,tick,1);
+    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream',released:true}]);
+  }finally{await h.factory.stop();}
+});
+
+test('a short native video disappearance recovers with an advancing replacement',async context=>{
+  context.mock.timers.enable({apis:['Date','setTimeout']});
+  const h=mediaFixture(),tick=(ms:number)=>context.mock.timers.tick(ms);
+  try{
+    await provedMedia(h,tick);await sampleMedia(h,tick,20);
+    h.video.isConnected=false;await sampleMedia(h,tick,4);
+    const replacement={...h.video,isConnected:true,currentTime:0,frames:1,
+      getVideoPlaybackQuality:()=>({totalVideoFrames:replacement.frames,droppedVideoFrames:0})};
+    h.page.querySelectorAll=(selector:string)=>selector.startsWith('#')?[]:[replacement];
+    for(let sample=0;sample<40;sample++){
+      tick(500);replacement.currentTime+=0.5;replacement.frames+=12;
+      await h.advance(replacement.currentTime,replacement.frames);
+    }
+    assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
+    assert.equal(h.views[0].closed,false);assert.equal(h.views.length,1);
   }finally{await h.factory.stop();}
 });
 
@@ -203,7 +317,7 @@ for(const inactive of ['paused','hidden','pip','ended','seeking'] as const)test(
     await sampleMedia(h,tick,1,true);await sampleMedia(h,tick,29);
     assert.equal(h.states.some(state=>hasKind(state,'failed')),false,'Returning to active playback starts a fresh freeze interval');
     await sampleMedia(h,tick,1);
-    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream'}]);
+    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream',released:true}]);
   }finally{await h.factory.stop();}
 });
 
@@ -216,7 +330,7 @@ test('a native sampler gap does not count as fifteen seconds of observed freeze'
     await sampleMedia(h,tick,29);
     assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
     await sampleMedia(h,tick,1);
-    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream'}]);
+    assert.deepEqual(h.states.filter(state=>hasKind(state,'failed')),[{capability,kind:'failed',reason:'upstream',released:true}]);
   }finally{await h.factory.stop();}
 });
 
@@ -424,6 +538,60 @@ test('a pending mount applies its requested visible bounds before navigating the
   }finally{await h.factory.stop();}
 });
 
+test('native startup shows a loading panel until advancing video is confirmed',async context=>{
+  context.mock.timers.enable({apis:['Date']});
+  const h=harness(),bounds={x:10,y:20,width:640,height:360};
+  try{
+    const capability=await h.factory.offer({target,player});
+    await h.factory.update(h.event,{capability,bounds,visible:true,playing:true,audible:false,volume:0});
+    await h.factory.mount(h.event,{capability});
+    assert.equal(h.loadingViews.length,1);
+    const panel=h.loadingViews[0];
+    assert.equal(panel.visible,true);
+    assert.deepEqual(panel.bounds,bounds);
+    assert.equal(h.children.at(-1),panel);
+    assert.equal(h.views[0].visible,true,'Selected-frame ownership must retain the visible native viewport');
+    assert.equal(panel.prefs.sandbox,true);assert.equal(panel.prefs.nodeIntegration,false);assert.equal(panel.prefs.preload,undefined);
+    assert.match(decodeURIComponent(panel.loaded),/Connecting to your feed/);
+    await h.factory.update(h.event,{capability,visible:false});
+    assert.equal(panel.visible,false);
+    await h.factory.update(h.event,{capability,visible:true});
+    assert.equal(panel.visible,true);
+    await h.advance(1,10);context.mock.timers.tick(2100);await h.advance(3.1,73);
+    assert.equal(h.states.some(state=>hasKind(state,'decoded')),true);
+    assert.equal(panel.closed,true);assert.equal(h.children.includes(panel),false);
+    await h.factory.update(h.event,{capability,visible:true});
+    assert.equal(h.loadingViews.length,1);assert.equal(h.children.includes(panel),false);
+    assert.equal(h.views[0].visible,true);
+  }finally{await h.factory.stop();}
+});
+
+test('releasing a pending native startup closes its loading panel and rejects late navigation',async()=>{
+  const navigation=Promise.withResolvers<void>(),h=harness({load:navigation.promise});
+  try{
+    const capability=await h.factory.offer({target,player});
+    await h.factory.update(h.event,{capability,bounds:{x:0,y:0,width:640,height:360},visible:true,playing:true});
+    const mounting=h.factory.mount(h.event,{capability});
+    const rejected=assert.rejects(mounting,/expired|unavailable/i);
+    for(let turn=0;turn<100&&h.views[0]?.loaded!==player.url;turn++)await Promise.resolve();
+    assert.equal(h.loadingViews.length,1);assert.equal(h.loadingViews[0].visible,true);
+    await h.factory.release(h.event,{capability});
+    assert.equal(h.loadingViews[0].closed,true);assert.equal(h.views[0].closed,true);assert.equal(h.children.length,0);
+    navigation.resolve();await rejected;
+    assert.equal(h.states.some(state=>hasKind(state,'decoded')),false);
+    assert.equal(h.children.length,0);
+  }finally{navigation.resolve();await h.factory.stop();}
+});
+
+test('background verification allocates no native loading panel',async()=>{
+  const h=harness({purpose:'verification'});
+  try{
+    const capability=await h.factory.offer({target:{...target,purpose:'verification'},player});
+    await h.factory.mount(h.event,{capability});
+    assert.equal(h.loadingViews.length,0);assert.equal(h.views.length,1);
+  }finally{await h.factory.stop();}
+});
+
 test('release destroys the session and revocation prevents a stale generation from mounting',async()=>{
   const h=harness();
   try{
@@ -460,30 +628,101 @@ test('decoded evidence follows the selected nested frame and rejects a changed p
     assert.deepEqual(h.states[0],{capability,kind:'decoded',proof:{kind:'advancing-video',version:1,
       startupMs:2100,observedMs:2100,mediaAdvanceMs:2100,presentedFrames:64}});
     h.child.parent={};
-    context.mock.timers.tick(60_000);await h.advance(64,1900);
-    context.mock.timers.tick(2100);await h.advance(66.1,1963);
+    context.mock.timers.tick(1800_000);await h.advance(1804,54100);
+    context.mock.timers.tick(2100);await h.advance(1806.1,54163);
     assert.equal(h.states.length,1);
   }finally{h.factory.stop();}
 });
 
-test('a verification player with no owned media progress fails after twelve seconds',async context=>{
+const settle=async()=>{for(let turn=0;turn<12;turn++)await Promise.resolve();};
+
+test('a verification player gets thirty seconds to start its video',async context=>{
+  // Some players fetch a decoder and multi-megabyte segments before their first frame.
   context.mock.timers.enable({apis:['Date','setTimeout']});
   const h=harness({purpose:'verification'});
   try{
     const capability=await h.factory.offer({target:{...target,purpose:'verification'},player});
     await h.factory.mount(h.event,{capability});
     await h.advance(1,10);
-    context.mock.timers.tick(6000);await h.advance(1,10);
-    context.mock.timers.tick(5999);await h.advance(1,10);
+    context.mock.timers.tick(29_999);await h.advance(1,10);await settle();
     assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
-    context.mock.timers.tick(1);
-    for(let turn=0;turn<12;turn++)await Promise.resolve();
-    assert.deepEqual(h.states.slice(0,2),[
-      {capability,kind:'failed',reason:'upstream'},
-      {capability,kind:'ended'},
+    context.mock.timers.tick(1);await settle();
+    assert.deepEqual(h.states.map(state=>PlayerStateSchema.parse(state)),[
+      {capability,kind:'failed',reason:'timeout',released:true},
     ]);
     assert.equal(h.views[0].closed,true);
   }finally{await h.factory.stop();}
+});
+
+test('a verification player whose video stalls after starting times out after twelve seconds',async context=>{
+  context.mock.timers.enable({apis:['Date','setTimeout']});
+  const h=harness({purpose:'verification'});
+  try{
+    const capability=await h.factory.offer({target:{...target,purpose:'verification'},player});
+    await h.factory.mount(h.event,{capability});
+    await h.advance(1,10);
+    context.mock.timers.tick(500);await h.advance(1.5,22);
+    context.mock.timers.tick(11_999);await h.advance(1.5,22);await settle();
+    assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
+    context.mock.timers.tick(1);await settle();
+    assert.deepEqual(h.states.map(state=>PlayerStateSchema.parse(state)),[
+      {capability,kind:'failed',reason:'timeout',released:true},
+    ]);
+  }finally{await h.factory.stop();}
+});
+
+for (const gap of ['frame replaced', 'frame absent', 'execution failed'] as const)
+test(`isolated playback requires continuous evidence from one selected frame after ${gap}`, async context => {
+  context.mock.timers.enable({apis: ['Date', 'setTimeout']});
+  const h = harness({purpose: 'verification'});
+  const advance = async (time: number) => {
+    context.mock.timers.tick(500);
+    await h.advance(time, time * 24);
+  };
+  try {
+    const capability = await h.factory.offer({target: {...target, purpose: 'verification'}, player});
+    await h.factory.mount(h.event, {capability});
+    await h.advance(1, 24);
+    await advance(1.5);
+    await advance(2);
+    const original = h.child.executeJavaScript;
+    if (gap === 'frame replaced') h.main.framesInSubtree = [{...h.child}];
+    if (gap === 'frame absent') h.main.framesInSubtree = [];
+    if (gap === 'execution failed') h.child.executeJavaScript = async () => { throw new Error('Frame detached'); };
+    await advance(2.5);
+    if (gap === 'frame absent') h.main.framesInSubtree = [h.child];
+    h.child.executeJavaScript = original;
+    await advance(3);
+    await advance(3.5);
+    assert.equal(h.states.some(state => hasKind(state, 'decoded')), false);
+    for (const t of [4, 4.5, 5]) await advance(t);
+    assert.equal(h.states.filter(state => hasKind(state, 'decoded')).length, 1);
+  } finally { await h.factory.stop(); }
+});
+
+test('an uninterrupted viewing session renews playback proof with its original startup duration', async context => {
+  context.mock.timers.enable({apis: ['Date', 'setTimeout']});
+  const h = harness();
+  try {
+    const capability = await h.factory.offer({target:{...target,generation:0}, player});
+    await h.factory.mount(h.event, {capability});
+    await h.advance(1, 10);
+    context.mock.timers.tick(2100);
+    await h.advance(3.1, 73);
+    context.mock.timers.tick(305000);
+    await h.advance(308.1, 9223);
+    context.mock.timers.tick(2100);
+    await h.advance(310.2, 9286);
+    assert.equal(h.states.filter(state => hasKind(state, 'decoded')).length,1);
+    context.mock.timers.tick(1_492_900);
+    await h.advance(1803.1,54073);
+    context.mock.timers.tick(2100);
+    await h.advance(1805.2,54136);
+    assert.deepEqual(h.states.filter(state => hasKind(state, 'decoded')), Array(2).fill({
+      capability, kind: 'decoded', proof: {kind: 'advancing-video', version: 1,
+        startupMs: 2100, observedMs: 2100, mediaAdvanceMs: 2100, presentedFrames: 64},
+    }));
+  } finally { await h.factory.stop(); }
 });
 
 test('late owned media advancement keeps verification alive for full playback proof',async context=>{
@@ -521,6 +760,33 @@ test('viewing players do not use the verification no-progress cutoff',async cont
   }finally{await h.factory.stop();}
 });
 
+test('owned video can finish verification while page navigation is still loading',async context=>{
+  context.mock.timers.enable({apis:['Date','setTimeout']});
+  const loading=Promise.withResolvers<void>();
+  const h=harness({purpose:'verification',load:loading.promise});
+  let mounting:Promise<unknown>|undefined;
+  try{
+    const capability=await h.factory.offer({target:{...target,purpose:'verification'},player});
+    mounting=h.factory.mount(h.event,{capability});
+    for(let turn=0;turn<100&&h.views[0]?.loaded!==player.url;turn++)await Promise.resolve();
+    assert.equal(h.views[0].loaded,player.url);
+    await h.advance(1,10);
+    for(let index=1;index<=5;index++){
+      context.mock.timers.tick(500);
+      await h.advance(1+index*0.5,10+index*12);
+    }
+    assert.equal(h.states.some(state=>hasKind(state,'decoded')),true,
+      'Advancing owned video must establish playback before the page load event');
+    context.mock.timers.tick(12000);
+    for(let turn=0;turn<12;turn++)await Promise.resolve();
+    assert.equal(h.states.some(state=>hasKind(state,'failed')),false);
+  }finally{
+    loading.resolve();
+    await mounting?.catch(()=>{});
+    await h.factory.stop();
+  }
+});
+
 test('verification timeout covers hung navigation and late completion stays inert',async context=>{
   context.mock.timers.enable({apis:['Date','setTimeout']});
   const loading=Promise.withResolvers<void>();
@@ -531,16 +797,15 @@ test('verification timeout covers hung navigation and late completion stays iner
     for(let turn=0;turn<100&&h.views[0]?.loaded!==player.url;turn++)await Promise.resolve();
     assert.equal(h.views.length,1);
     assert.equal(h.views[0].loaded,player.url);
-    context.mock.timers.tick(12000);
+    context.mock.timers.tick(30_000);
     for(let turn=0;turn<12;turn++)await Promise.resolve();
-    assert.deepEqual(h.states.slice(0,2),[
-      {capability,kind:'failed',reason:'upstream'},
-      {capability,kind:'ended'},
+    assert.deepEqual(h.states.map(state=>PlayerStateSchema.parse(state)),[
+      {capability,kind:'failed',reason:'timeout',released:true},
     ]);
     assert.equal(h.views[0].closed,true);
     loading.resolve();
     await assert.rejects(mounting);
-    assert.equal(h.states.length,2);
+    assert.equal(h.states.length,1,'late navigation cannot publish a second result');
   }finally{await h.factory.stop();}
 });
 
@@ -609,6 +874,35 @@ test('pending cleanup consumes its pool slot and never allocates an unbounded re
     assert.equal(h.sessions.length,limit);gate.resolve();await release;
     await h.factory.mount(h.event,{capability:next});assert.equal(h.sessions.length,limit);
   }finally{h.factory.stop();}
+});
+
+test('play checks share a streaming server that allows two sessions, and viewers never wait',async()=>{
+  // flyembed and mygoodtv both stream from ehgembxe.cfd, which drops a third session from one address.
+  const h=harness({purpose:'verification'});
+  try{
+    const verification={...target,purpose:'verification' as const};
+    const shared=[
+      {url:'https://flyembed.sbs/embed/61.php',referer:'https://castppv.cfd/nfl05/61.php'},
+      {url:'https://mygoodtv.cfd/cast/62.php',referer:'https://gomstrieam.cfd/stream.php?ch=62'},
+      {url:'https://flyembed.sbs/embed/63.php',referer:'https://sportsnet.baby/s2/63.php'},
+    ];
+    const capabilities=[];
+    for(const [generation,item] of shared.entries())capabilities.push(await h.factory.offer({target:{...verification,generation},player:item}));
+    await h.factory.mount(h.event,{capability:capabilities[0]});
+    await h.factory.mount(h.event,{capability:capabilities[1]});
+    await assert.rejects(h.factory.mount(h.event,{capability:capabilities[2]}),{name:'PlayerCapacityError'});
+    const other=await h.factory.offer({target:{...verification,generation:7},player});
+    await h.factory.mount(h.event,{capability:other});
+    await h.factory.release(h.event,{capability:capabilities[0]});
+    await h.factory.mount(h.event,{capability:capabilities[2]});
+  }finally{await h.factory.stop();}
+  const viewer=harness();
+  try{
+    for(const generation of [0,1,2]){
+      const capability=await viewer.factory.offer({target:{...target,generation},player:{url:`https://flyembed.sbs/embed/6${generation}.php`,referer:'https://castppv.cfd/'}});
+      await viewer.factory.mount(viewer.event,{capability});
+    }
+  }finally{await viewer.factory.stop();}
 });
 
 test('release during authorization cancels a pending mount without allocating a late player',async()=>{
@@ -852,4 +1146,49 @@ test('same-document controls navigation preserves the completed transparency han
     assert.equal(chrome.visible,false);
     await assert.rejects(h.dispatch(chrome,{binding,action:{kind:'focus-player'}}));
   }finally{await h.factory.stop();}
+});
+
+for(const controls of [true,false])test(`open Settings retains keyboard focus during player transfer ${controls?'with controls':'without controls'}`,async()=>{
+  const ipc=ipcHarness(),h=harness({ipc});
+  const {createSettingsOverlay}=localRequire('./settings-overlay.cjs');
+  let settingsVisible=false,settingsClosed=false,settingsFocuses=0;
+  const settingsContents=Object.assign(new EventEmitter(),{
+    mainFrame:{url:'http://127.0.0.1:9000/room-settings'},isDestroyed:()=>settingsClosed,
+    setWindowOpenHandler(){},loadURL:async()=>{},send(){},focus(){settingsFocuses++;},close(){settingsClosed=true;},
+  });
+  const settingsView={webContents:settingsContents,setBackgroundColor(){},setBounds(){},
+    setVisible(value:boolean){settingsVisible=value;},getVisible:()=>settingsVisible};
+  const settings=createSettingsOverlay({window:h.host,origin:'http://127.0.0.1:9000',ipcMain:ipc.ipcMain,
+    createView:()=>settingsView,registerUi:()=>()=>{}});
+  try{
+    const capability=await h.factory.offer({target,player});await h.factory.mount(h.event,{capability});
+    const layout={capability,bounds:{x:0,y:0,width:640,height:360},visible:true,focused:true,playing:true,audible:true,volume:0.7,
+      controls:controls?{label:'Race',fullscreen:false}:null};
+    await h.factory.update(h.event,layout);
+    const source=h.views[0],chrome=controls?h.views[1]:null;
+    if(chrome)await h.ready(chrome);
+    await h.factory.update(h.event,{capability,focused:false,controls:null});
+    await h.handlers.get('sunday-settings:publish')?.(h.event,{tab:'general',spoilers:false,showGameDayHeader:false,volume:70,defaultQuality:'auto',
+      retention:{minutes:1440,available:true},selected:[],games:[]});
+    await h.handlers.get('sunday-settings:ready')?.({sender:settingsContents,senderFrame:settingsContents.mainFrame});
+    assert.equal(settingsVisible,true);assert.equal(settingsFocuses,1);
+    const focusedContents=chrome??source,focuses=focusedContents.focuses;
+    await h.factory.update(h.event,layout);
+    assert.equal(focusedContents.focuses,focuses,'Player transfer must leave keyboard focus in Settings');
+    source.webContents.emit('focus');
+    assert.equal(focusedContents.focuses,focuses,'A source focus event must not focus controls over Settings');
+    assert.equal(source.visible,true);assert.equal(source.muted,false);assert.equal(settingsVisible,true);
+    assert.equal(h.children.at(-1),settingsView);
+    await h.handlers.get('sunday-settings:publish')?.(h.event,null);
+    assert.equal(settingsVisible,false);
+    await h.factory.update(h.event,{capability,focused:false,controls:null});
+    await h.factory.update(h.event,layout);
+    assert.equal(focusedContents.focuses,focuses+1,'Player focus must work again after Settings closes');
+    assert.equal(source.visible,true);assert.equal(source.muted,false);
+    if(chrome){
+      const binding=snapshotBinding(await h.ready(chrome));
+      await h.dispatch(chrome,{binding,action:{kind:'set-playing',playing:false}});
+      assert.deepEqual(h.states.at(-1),{capability,kind:'action',action:{kind:'set-playing',playing:false}});
+    }
+  }finally{settings.destroy();await h.factory.stop();}
 });

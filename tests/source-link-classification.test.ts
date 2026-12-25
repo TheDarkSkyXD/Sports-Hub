@@ -1,43 +1,34 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { scopedSourceLinks } from '../components/source-inventory-view.ts';
-import type { SourcesSnapshot } from '../lib/football/shared.ts';
+import {test} from 'node:test';
+import {sourceInventory} from '../lib/football/domain/source-inventory.ts';
+import {scopedSourceLinks} from '../components/source-inventory-view.ts';
+import {policyInput,policyObservation} from './fixtures/native-policy-ui-input.ts';
 
-const links: SourcesSnapshot['sources'][number]['links'] = [
-  { title: 'Dana Whites Contender Series', url: 'https://example.com/contender', gameId: null, league: 'ufc',
-    observedAt: 1000, freshness: 'fresh', evidence: { kind: 'unmatched', reason: 'unverified-kickoff' } },
-  { title: 'NBA game', url: 'https://example.com/nba', gameId: null, league: 'nba',
-    observedAt: 1000, freshness: 'fresh', evidence: { kind: 'unmatched', reason: 'unverified-kickoff' } },
-  { title: 'NFL Network 24/7', url: 'https://example.com/channel', gameId: null, league: null,
-    observedAt: 1000, freshness: 'fresh', evidence: { kind: 'unmatched', reason: 'not-a-matchup' } },
-];
-
-test('category links remain visible without a schedule match while continuous streams stay unclassified', () => {
-  const result = scopedSourceLinks(links, new Map(), 'all');
-  assert.deepEqual(result.links.map(link => link.title), ['Dana Whites Contender Series', 'NBA game']);
-  assert.deepEqual(result.unclassifiedLinks.map(link => link.title), ['NFL Network 24/7']);
-  const ufc = scopedSourceLinks(links, new Map(), 'ufc');
-  assert.deepEqual(ufc.links.map(link => link.title), ['Dana Whites Contender Series']);
-  assert.deepEqual(ufc.unclassifiedLinks.map(link => link.title), ['NFL Network 24/7']);
+test('native categories classify unmatched events while continuous streams stay unclassified',()=>{
+  const input=policyInput();
+  const snapshot=sourceInventory({...input,observations:[
+    {...policyObservation,id:'contender',url:'https://fixture.example/contender',title:'Dana Whites Contender Series',league:'ufc',teams:null,kickoff:null},
+    {...policyObservation,id:'nba',url:'https://fixture.example/nba',title:'NBA game',league:'nba',teams:null,kickoff:null},
+    {...policyObservation,id:'channel',url:'https://fixture.example/channel',title:'NFL Network 24/7',teams:null,kickoff:null},
+    {...policyObservation,id:'other',url:'https://fixture.example/other',title:'Montreal Alouettes vs Saskatchewan Roughriders',league:null,teams:null,kickoff:null},
+  ],details:[]});
+  const links=snapshot.sources[0].links;
+  assert.deepEqual(links.map(link=>link.classification),[
+    {kind:'league',league:'ufc'},{kind:'league',league:'nba'},{kind:'continuous'},{kind:'other-event'},
+  ]);
+  const all=scopedSourceLinks(links,'all');
+  assert.deepEqual(all.links.map(link=>link.title),['Dana Whites Contender Series','NBA game']);
+  assert.deepEqual(all.unclassifiedLinks.map(link=>link.title),['NFL Network 24/7']);
+  assert.deepEqual(all.otherEventLinks.map(link=>link.title),['Montreal Alouettes vs Saskatchewan Roughriders']);
+  const ufc=scopedSourceLinks(links,'ufc');
+  assert.deepEqual(ufc.links.map(link=>link.title),['Dana Whites Contender Series']);
+  assert.deepEqual(ufc.unclassifiedLinks.map(link=>link.title),['NFL Network 24/7']);
+  assert.deepEqual(ufc.otherEventLinks,[]);
 });
 
-test('snapshot categories classify links even when board branding is absent', () => {
-  const result = scopedSourceLinks([{ ...links[0], gameId: 'ufc-123' }], new Map(), 'ufc');
-  assert.deepEqual(result.links.map(link => link.title), ['Dana Whites Contender Series']);
-  assert.deepEqual(result.unclassifiedLinks, []);
-});
-
-test('standalone continuous streams stay unclassified even with a provider category', () => {
-  const result = scopedSourceLinks([{ ...links[2], league: 'nfl' }], new Map(), 'nfl');
-  assert.deepEqual(result.links, []);
-  assert.deepEqual(result.unclassifiedLinks.map(link => link.title), ['NFL Network 24/7']);
-});
-
-test('events outside supported categories remain accessible without becoming unclassified streams', () => {
-  const event = { ...links[2], title: 'Montreal Alouettes vs Saskatchewan Roughriders', url: 'https://example.com/cfl' };
-  const result = scopedSourceLinks([...links, event], new Map(), 'all');
-  assert.deepEqual(result.unclassifiedLinks.map(link => link.title), ['NFL Network 24/7']);
-  assert.deepEqual(result.otherEventLinks.map(link => link.title), [event.title]);
-  const ufc = scopedSourceLinks([...links, event], new Map(), 'ufc');
-  assert.deepEqual(ufc.otherEventLinks, []);
+test('renderer grouping obeys native classification without interpreting a title or board branding',()=>{
+  const links=sourceInventory(policyInput()).sources[0].links;
+  const result=scopedSourceLinks(links.map(link=>({...link,title:'A display name 24/7',classification:{kind:'league',league:'nfl'}})),'nfl');
+  assert.deepEqual(result.links.map(link=>link.title),['A display name 24/7']);
+  assert.deepEqual(result.unclassifiedLinks,[]);
 });

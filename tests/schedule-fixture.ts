@@ -25,7 +25,7 @@ export async function waitForSchedule(predicate:()=>boolean):Promise<void> {
   if(!predicate())throw new Error('Native schedule fixture did not reach the expected state');
 }
 export async function enqueueListings(fixture:FixtureSchedule,reader:(url:string)=>Promise<string>,includePpv=true):Promise<void> {
-  for(const source of SOURCES.filter(source=>source.id==='streamed'||source.id==='livesportpro'||includePpv&&source.id==='ppv')){
+  for(const source of SOURCES.filter(source=>source.id==='livesportpro'||includePpv&&source.id==='ppv')){
     try{fixture.enqueueFixture({url:source.url,body:await reader(source.url)});}
     catch(error){fixture.enqueueFixture({url:source.url,failure:{message:error instanceof Error?error.message:'offline'}});}
   }

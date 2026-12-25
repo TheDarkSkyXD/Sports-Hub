@@ -1,6 +1,17 @@
 import { z } from 'zod';
 
 export const LeagueSchema = z.enum(['nfl', 'ncaaf', 'nba', 'wnba', 'nhl', 'mlb', 'f1', 'nascar-cup', 'nascar-truck', 'motogp', 'motorsport', 'ufc', 'boxing', 'wwe', 'tna', 'aew', 'wrestling']);
+export const SportSchema=z.enum(['football','basketball','hockey','baseball','motorsport','combat','wrestling']);
+export const ProviderEventRefSchema=z.object({provider:z.literal('espn'),league:LeagueSchema,id:z.string().min(1)}).strict();
+export const EventIdentitySchema=z.object({league:LeagueSchema,kickoff:z.number().int().nullable(),eventRef:ProviderEventRefSchema.optional(),sessionRef:ProviderEventRefSchema.optional(),
+  subject:z.discriminatedUnion('kind',[
+    z.object({kind:z.literal('matchup'),teams:z.tuple([z.object({id:z.string(),name:z.string(),aliases:z.array(z.string())}),z.object({id:z.string(),name:z.string(),aliases:z.array(z.string())})])}),
+    z.object({kind:z.literal('race'),round:z.string(),session:z.string()}),
+    z.object({kind:z.literal('combat'),title:z.string()}),
+    z.object({kind:z.literal('wrestling'),title:z.string()}),
+  ])}).strict();
+export type EventIdentity=z.infer<typeof EventIdentitySchema>;
+const ProviderIdentityFields={eventRef:ProviderEventRefSchema.optional(),sessionRef:ProviderEventRefSchema.optional()};
 const MatchupLeagueSchema = LeagueSchema.exclude(['f1','nascar-cup','nascar-truck','motogp','motorsport','ufc','boxing','wwe','tna','aew','wrestling']);
 const RaceLeagueSchema=LeagueSchema.extract(['f1','nascar-cup','nascar-truck','motogp','motorsport']);
 const CombatLeagueSchema=LeagueSchema.extract(['ufc','boxing']);
@@ -18,7 +29,7 @@ export const TeamSchema = z.object({
   aliases: z.array(z.string()).optional(),
   membership: z.object({subdivision:z.enum(['fbs','fcs','d2-d3']),season:z.number().int(),observedAt:z.number(),source:z.literal('espn-core')}).optional(),
 });
-const GameFields = z.object({
+const GameFields = z.object({...ProviderIdentityFields,
   id: z.string(), league: MatchupLeagueSchema, name: z.string(), date: z.string().optional(),
   home: TeamSchema, away: TeamSchema,
   season: z.number().optional(), partitions: z.array(z.string()).optional(),
@@ -32,7 +43,7 @@ const LiveGameSchema = GameFields.extend({...NonfinalFields,status:z.literal('in
 const UnknownGameSchema = GameFields.extend({...NonfinalFields,status:z.enum(['pre','in','post','unknown']),lifecycle:z.literal('unknown')}).strict();
 const RawFinalGameSchema = GameFields.extend({...NonfinalFields,status:z.literal('post'),lifecycle:z.literal('final')}).strict();
 const FinalGameSchema = GameFields.extend({status:z.literal('post'),lifecycle:z.literal('final'),sourceUrls:z.tuple([]).optional(),finalObservedAt:z.number(),graceEndsAt:z.number()}).strict();
-const RaceFields = z.object({
+const RaceFields = z.object({...ProviderIdentityFields,
   id:z.string().regex(/^(?:f1|nascar-cup|nascar-truck|motogp|motorsport)-\d{1,20}$/),league:RaceLeagueSchema,name:z.string().min(1),date:z.string(),
   race:z.object({eventId:z.string().regex(/^\d{1,20}$/),sessionId:z.string().regex(/^\d{1,20}$/),
     session:z.enum(['practice','practice-1','practice-2','practice-3','practice-4','sprint-qualifying','sprint','qualifying','race']),
@@ -45,7 +56,7 @@ const RaceLiveSchema=RaceFields.extend({...NonfinalFields,status:z.literal('in')
 const RaceUnknownSchema=RaceFields.extend({...NonfinalFields,status:z.enum(['pre','in','post','unknown']),lifecycle:z.literal('unknown')}).strict();
 const RaceRawFinalSchema=RaceFields.extend({...NonfinalFields,status:z.literal('post'),lifecycle:z.literal('final')}).strict();
 const RaceFinalSchema=RaceFields.extend({status:z.literal('post'),lifecycle:z.literal('final'),sourceUrls:z.tuple([]).optional(),finalObservedAt:z.number(),graceEndsAt:z.number()}).strict();
-const WrestlingFields=z.object({
+const WrestlingFields=z.object({...ProviderIdentityFields,
   id:z.string().regex(/^(?:wwe|tna|aew|wrestling)-\d{1,20}$/),league:WrestlingLeagueSchema,name:z.string().min(1),date:z.string(),
   wrestling:z.object({eventId:z.string().regex(/^\d{1,20}$/),endsAt:z.number().int().positive().optional()}).strict(),
   partitions:z.array(z.string()).optional(),detail:z.string(),broadcast:z.string().optional(),
@@ -56,7 +67,7 @@ const WrestlingLiveSchema=WrestlingFields.extend({...NonfinalFields,status:z.lit
 const WrestlingUnknownSchema=WrestlingFields.extend({...NonfinalFields,status:z.enum(['pre','in','post','unknown']),lifecycle:z.literal('unknown')}).strict();
 const WrestlingRawFinalSchema=WrestlingFields.extend({...NonfinalFields,status:z.literal('post'),lifecycle:z.literal('final')}).strict();
 const WrestlingFinalSchema=WrestlingFields.extend({status:z.literal('post'),lifecycle:z.literal('final'),sourceUrls:z.tuple([]).optional(),finalObservedAt:z.number(),graceEndsAt:z.number()}).strict();
-const CombatFields=z.object({
+const CombatFields=z.object({...ProviderIdentityFields,
   id:z.string().regex(/^(?:ufc|boxing)-\d{1,20}$/),league:CombatLeagueSchema,name:z.string().min(1),date:z.string(),
   combat:z.object({eventId:z.string().min(1).max(160)}).strict(),
   season:z.number().optional(),partitions:z.array(z.string()).optional(),detail:z.string(),
@@ -113,6 +124,7 @@ export const SeasonMembershipSchema = z.object({
 export type SeasonMembership = z.infer<typeof SeasonMembershipSchema>;
 
 export const ObservationSchema = z.object({
+  sport:SportSchema.optional(),eventRef:ProviderEventRefSchema.optional(),
   id: z.string(), sourceId: z.string(), url: z.string(), title: z.string(),
   league: LeagueSchema.nullable(), teams: z.tuple([z.string(), z.string()]).nullable(),
   kickoff: z.number().nullable(), rawTime: z.string(), observedAt: z.number(), parserVersion: z.union([z.literal(1),z.literal(2),z.literal(3)]),
@@ -139,9 +151,20 @@ export const AdvancingVideoSchema=z.object({
   presentedFrames:z.number().int().min(3).max(1_000_000),
 }).strict();
 export type AdvancingVideo=z.infer<typeof AdvancingVideoSchema>;
-export const MediaDeferralReasonSchema=z.enum(['capacity','upstream','timeout','cancelled','unverified']);
+export const MediaDeferralReasonSchema=z.enum(['capacity','upstream','timeout','cancelled','unverified',
+  'deadline','byte-budget','request-budget','connect-budget','tunnel-budget','frame-budget','frame-detached',
+  'script-failed','ambiguous-player','unrecognized-player','selection-changed','window-closed','player-network-error','upstream-http']);
 export type MediaDeferralReason=z.infer<typeof MediaDeferralReasonSchema>;
-export const MediaTimingsSchema=z.object({resolutionMs:z.number().int().nonnegative().max(300000).optional(),
+export const VideoScreenSchema = z.object({
+  status: z.enum(['motion','still','invalid','unknown','timeout','busy']),
+  frames: z.number().int().min(0).max(128),
+  spanMs: z.number().int().min(0).max(300_000),
+  bytes: z.number().int().min(0).max(2 * 1024 * 1024),
+  decodeMs: z.number().int().min(0).max(300_000),
+  elapsedMs: z.number().int().min(0).max(300_000),
+}).strict();
+export type VideoScreen = z.infer<typeof VideoScreenSchema>;
+export const MediaTimingsSchema=z.object({screen:VideoScreenSchema.optional(),resolutionMs:z.number().int().nonnegative().max(300000).optional(),
   captureMs:z.number().int().nonnegative().max(300000).optional(),decodeMs:z.number().int().nonnegative().max(300000).optional(),
   path:z.enum(['hls','dash','progressive','flv','mpegts','isolated-embed']).optional(),fallback:z.boolean().optional()}).strict();
 export type MediaTimings=z.infer<typeof MediaTimingsSchema>;
@@ -165,6 +188,8 @@ export const CandidateAvailabilitySchema = z.discriminatedUnion('kind',[
     z.object({kind:z.literal('active'),since:z.number()}),
     z.object({kind:z.literal('deferred'),since:z.number(),retryAt:z.number(),phase:MediaPhaseSchema.optional(),
       reason:MediaDeferralReasonSchema.optional(),retryAfterMs:z.number().int().min(2000).max(600000).optional(),timings:MediaTimingsSchema.optional()}),
+    z.object({kind:z.literal('scheduled'),since:z.number(),retryAt:z.number(),phase:MediaPhaseSchema.optional(),
+      reason:MediaDeferralReasonSchema.optional(),retryAfterMs:z.number().int().nonnegative().optional(),timings:MediaTimingsSchema.optional()}),
   ])}),
   z.object({kind:z.literal('playable'),checkedAt:z.number(),proof:AdvancingVideoSchema,timings:MediaTimingsSchema.optional()}),
   z.object({kind:z.literal('unavailable'),checkedAt:z.number(),retryAt:z.number(),reason:MediaFailureReasonSchema,phase:MediaPhaseSchema.optional(),timings:MediaTimingsSchema.optional()}),
@@ -180,14 +205,14 @@ export const StreamcenterLocatorSchema = z.object({provider:z.literal('streamcen
 export const EventPageLocatorSchema = z.object({provider:z.literal('event-page'),gameId:z.string().regex(/^(?:(?:ncaaf|nba|wnba|nhl|mlb|f1|nascar-cup|nascar-truck|motogp|motorsport|ufc|boxing|wwe|tna|aew|wrestling)-)?\d{1,20}$/),
   eventUrl:z.string().url().max(2000),serverUrl:z.string().url().max(2000)}).strict();
 export const CatalogStreamLocatorSchema = z.object({provider:z.literal('catalog-stream'),gameId:z.string().regex(/^(?:(?:ncaaf|nba|wnba|nhl|mlb|f1|nascar-cup|nascar-truck|motogp|motorsport|ufc|boxing|wwe|tna|aew|wrestling)-)?\d{1,20}$/),
-  source:z.enum(['streamed','sportsupa','livesportpro']),eventUrl:z.string().url().max(400),eventId:z.string().min(1).max(160),
+  source:z.enum(['livesportpro','piratecat','rockyvideo','streamfree']),eventUrl:z.string().url().max(400),eventId:z.string().min(1).max(160),
   sourceName:z.string().min(1).max(40),sourceId:z.string().min(1).max(160),
   streamNo:z.number().int().min(1).max(100),kickoff:z.number().int(),
-  title:z.string().min(1).max(300),teams:z.tuple([z.string(),z.string()]).nullable()}).strict();
+  title:z.string().min(1).max(300),teams:z.tuple([z.string(),z.string()]).nullable(),expectedEvent:EventIdentitySchema.optional()}).strict();
 export const TvappLocatorSchema = z.object({provider:z.literal('tvapp'),gameId:z.string().regex(/^(?:(?:ncaaf|nba|wnba|nhl|mlb)-)?\d{1,20}$/),
   eventUrl:z.string().url().max(2000),source:z.string().regex(/^[a-z0-9-]{1,32}$/),
   sourceId:z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/),streamNo:z.number().int().min(1).max(100),
-  kickoff:z.number().int(),title:z.string().min(1).max(200),teams:z.tuple([z.string().min(1),z.string().min(1)])}).strict();
+  kickoff:z.number().int(),title:z.string().min(1).max(200),expectedEvent:EventIdentitySchema.optional(),teams:z.tuple([z.string().min(1),z.string().min(1)])}).strict();
 export const CandidateLocatorSchema = z.discriminatedUnion('provider',[
   SwacLocatorSchema,
   GoozLocatorSchema,
@@ -197,6 +222,7 @@ export const CandidateLocatorSchema = z.discriminatedUnion('provider',[
     sourceEventId:BrowserEventIdSchema,eventUrl:z.string().url().max(400),
     serverId:z.string().regex(/^[1-9]\d{0,3}$/)}).strict(),
   z.object({provider:z.literal('sportsurge-v2'),eventId:BrowserEventIdSchema,providerId:z.string().min(1).max(100),url:z.string().url().max(2000),
+    expectedEvent:EventIdentitySchema.optional(),
     expectedMatchup:z.object({league:LeagueSchema,teams:z.tuple([z.string().min(1).max(120),z.string().min(1).max(120)]),
       kickoff:z.number().int().nonnegative().optional()}).strict().optional()}),
   z.object({provider:z.literal('wikisport'),section:z.enum(['0nhl','strm']),playerId:z.string().regex(/^\d{1,4}$/)}),
@@ -220,11 +246,23 @@ export const SessionSchema = z.discriminatedUnion('state',[
   SessionFields.extend({state:z.literal('closed'),graceEndsAt:z.number()}).strict(),
 ]);
 export type Session = z.infer<typeof SessionSchema>;
-export const PlaybackSchema = z.object({ session: SessionSchema, candidates: z.array(CandidateSummarySchema) });
+export const PlaybackDisplaySchema=z.discriminatedUnion('kind',[
+  z.object({kind:z.literal('playing')}),
+  z.object({kind:z.literal('checking'),retryAt:z.number().int().nonnegative()}),
+  z.object({kind:z.literal('ended'),reason:z.enum(['final','media'])}),
+]);
+export const PlaybackDispositionSchema=z.discriminatedUnion('kind',[
+  z.object({kind:z.literal('reconcile')}),z.object({kind:z.literal('reopen')}),
+  z.object({kind:z.literal('wait'),retryAt:z.number().int().nonnegative()}),
+  z.object({kind:z.literal('ended'),reason:z.enum(['final','media'])}),z.object({kind:z.literal('reject')}),
+]);
+export type PlaybackDisposition=z.infer<typeof PlaybackDispositionSchema>;
+export const PlaybackSchema = z.object({ session: SessionSchema, candidates: z.array(CandidateSummarySchema),canSwitch:z.boolean(),
+  selected:CandidateSummarySchema.nullable(),selectableCandidateIds:z.array(z.string()),display:PlaybackDisplaySchema });
 export type Playback = z.infer<typeof PlaybackSchema>;
 export const SourceAttemptSchema = z.object({
   at:z.number(),outcome:z.enum(['parsed','empty','unsupported','parser-changed','failed']),
-  failure:z.enum(['not-found','blocked','rate-limited','timed-out','network-unavailable','unsupported-address','collector-busy','response-too-large','invalid-response','upstream-error']).optional(),
+  failure:z.enum(['not-found','blocked','rate-limited','timed-out','network-unavailable','unsupported-address','source-moved','collector-busy','response-too-large','invalid-response','upstream-error']).optional(),
   count:z.number().int().nonnegative().optional(),failures:z.number().int().nonnegative().optional(),nextEligibleAt:z.number().optional(),
   parserVersion:z.number().int().positive().optional(),
 });
@@ -242,7 +280,7 @@ const LastDetailSuccessSchema=z.object({identity:z.string(),at:z.number(),count:
 export const DetailEvidenceSchema = z.discriminatedUnion('outcome',[
   z.object({outcome:z.literal('resolved'),observationId:z.string(),generation:z.string(),identity:z.string().optional(),at:z.number(),players:z.array(ResolvedPlayerSchema),nextEligibleAt:z.number(),lastSuccess:LastDetailSuccessSchema.optional(),polling:DetailPollingSchema.optional(),event:DetailEventSchema.optional()}),
   z.object({outcome:z.literal('unresolved'),observationId:z.string(),generation:z.string(),identity:z.string().optional(),at:z.number(),reason:MissingPlayerReasonSchema,failures:z.number().int().nonnegative(),nextEligibleAt:z.number(),lastSuccess:LastDetailSuccessSchema.optional(),polling:DetailPollingSchema.optional(),event:DetailEventSchema.optional()}),
-  z.object({outcome:z.literal('failed'),observationId:z.string(),generation:z.string(),at:z.number(),failure:SourceAttemptSchema.shape.failure.unwrap(),failures:z.number().int().nonnegative(),nextEligibleAt:z.number(),lastSuccess:LastDetailSuccessSchema.optional(),polling:DetailPollingSchema.optional(),event:DetailEventSchema.optional()}),
+  z.object({outcome:z.literal('failed'),observationId:z.string(),generation:z.string(),identity:z.string().optional(),at:z.number(),failure:SourceAttemptSchema.shape.failure.unwrap(),failures:z.number().int().nonnegative(),nextEligibleAt:z.number(),lastSuccess:LastDetailSuccessSchema.optional(),polling:DetailPollingSchema.optional(),event:DetailEventSchema.optional()}),
 ]);
 export type DetailEvidence = z.infer<typeof DetailEvidenceSchema>;
 export const SourceMatchReasonSchema=z.enum(['not-a-matchup','unknown-teams','unverified-kickoff','unverified-contextual-kickoff',
@@ -342,7 +380,8 @@ export const StreameastCatalogViewSchema=z.object({
   unknownRows:z.number().int().nonnegative(),unsupportedFreeRows:z.number().int().nonnegative(),matchedCompatibleChannels:z.number().int().nonnegative(),
   rejectedGames:StreameastCatalogSchema.shape.rejectedGames,
   games:z.array(z.object({id:z.string(),title:z.string(),url:z.string().url(),league:LeagueSchema,gameId:z.string().nullable(),
-    matchReason:SourceMatchReasonSchema.nullable(),detail:StreameastDetailSchema})),
+    matchReason:SourceMatchReasonSchema.nullable(),detail:StreameastDetailSchema,
+    retainedDetail:z.object({run:z.enum(['previous','lastComplete']),eventId:z.string(),eventUrl:z.string().url()}).nullable()})),
 }).strict();
 export type StreameastCatalogView=z.infer<typeof StreameastCatalogViewSchema>;
 const SportsurgePublicProviderSchema=SportsurgeProviderSchema.extend({destination:z.discriminatedUnion('kind',[
@@ -370,10 +409,11 @@ export const SportsurgeCatalogViewSchema=z.object({
   })),
 });
 export type SportsurgeCatalogView=z.infer<typeof SportsurgeCatalogViewSchema>;
+const CollectedLinkEvidenceSchema=z.object({kind:z.literal('collected'),checkedAt:z.number(),candidateIds:z.array(z.string())});
 export const LinkEvidenceSchema=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('pending')}),
   z.object({kind:z.literal('unmatched'),reason:SourceMatchReasonSchema}),
-  z.object({kind:z.literal('collected'),checkedAt:z.number(),candidateIds:z.array(z.string())}),
+  CollectedLinkEvidenceSchema,
   z.object({kind:z.literal('missing'),checkedAt:z.number(),reason:MissingPlayerReasonSchema,retryAt:z.number().nullable()}),
   z.object({kind:z.literal('failed'),checkedAt:z.number(),failure:SourceAttemptSchema.shape.failure.unwrap(),retryAt:z.number().nullable()}),
 ]);
@@ -397,6 +437,31 @@ export const InventoryFeedStateSchema=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('no-feeds'),checkedAt:z.number()}),
   z.object({kind:z.literal('incomplete'),reason:z.enum(['listings','details','unsupported','schedule'])}),
 ]);
+export const FeedHealthSchema=z.object({
+  counts:z.object({available:z.number().int().nonnegative(),waiting:z.number().int().nonnegative(),queued:z.number().int().nonnegative(),
+    active:z.number().int().nonnegative(),deferred:z.number().int().nonnegative(),scheduled:z.number().int().nonnegative(),unavailable:z.number().int().nonnegative()}),
+  status:z.discriminatedUnion('kind',[
+    z.object({kind:z.literal('available'),count:z.number().int().positive()}),
+    z.object({kind:z.literal('waiting'),count:z.number().int().positive()}),
+    z.object({kind:z.literal('queued'),count:z.number().int().positive()}),
+    z.object({kind:z.literal('active'),count:z.number().int().positive()}),
+    z.object({kind:z.literal('deferred'),count:z.number().int().positive()}),
+    z.object({kind:z.literal('scheduled'),count:z.number().int().positive()}),
+    z.object({kind:z.literal('pending-collection'),count:z.number().int().positive()}),
+    z.object({kind:z.literal('unavailable'),checkedAt:z.number(),retryAt:z.number()}),
+    z.object({kind:z.literal('no-current-feed')}),
+  ]),nextRetryAt:z.number().nullable(),
+});
+export type FeedHealth=z.infer<typeof FeedHealthSchema>;
+export const SourceStatusSchema=z.enum(['integration-pending','waiting','collector-unavailable','collecting','complete','partial','interrupted',
+  'unrecorded','league-collected','league-failed',...SourceAttemptSchema.shape.outcome.options]);
+export type SourceStatus=z.infer<typeof SourceStatusSchema>;
+export const SourceSummarySchema=z.object({status:SourceStatusSchema,attention:z.boolean(),health:FeedHealthSchema,
+  matchedGameCount:z.number().int().nonnegative(),incomplete:z.boolean()});
+export type SourceSummary=z.infer<typeof SourceSummarySchema>;
+export const SourceLinkClassificationSchema=z.discriminatedUnion('kind',[
+  z.object({kind:z.literal('league'),league:LeagueSchema}),z.object({kind:z.literal('continuous')}),z.object({kind:z.literal('other-event')}),
+]);
 export const SourcesSnapshotSchema = z.object({
   checks:z.object({limit:z.number().int().positive(),active:z.number().int().nonnegative(),queued:z.number().int().nonnegative(),
     completed:z.number().int().nonnegative(),recent:z.array(z.object({candidateId:z.string(),gameId:z.string(),checkedAt:z.number(),
@@ -406,12 +471,15 @@ export const SourcesSnapshotSchema = z.object({
   at:z.number(),revision:z.number(),windowStartAt:z.number(),lastDiscoveryAt:z.number().nullable(),browserCollectorsAvailable:z.boolean(),
   window:z.object({timeZone:z.literal('America/Chicago'),days:z.tuple([z.string(),z.string()])}).optional(),
   scheduleScopes:z.array(z.object({league:LeagueSchema,read:InventoryReadStateSchema})).default([]),
+  overview:z.array(z.object({scope:z.union([z.literal('all'),LeagueSchema]),gameCount:z.number().int().nonnegative(),
+    unclassifiedGameCount:z.number().int().nonnegative(),health:FeedHealthSchema,scheduleComplete:z.boolean()})),
   sportsurgeV2:z.object({current:SportsurgeCatalogViewSchema.nullable(),lastComplete:SportsurgeCatalogViewSchema.nullable(),previous:SportsurgeCatalogViewSchema.nullable()}),
   streameast:z.object({current:StreameastCatalogViewSchema.nullable(),lastComplete:StreameastCatalogViewSchema.nullable(),previous:StreameastCatalogViewSchema.nullable()}),
   sources:z.array(z.object({
     id:z.string(),name:z.string(),catalogUrl:z.string().url(),publicUrls:z.array(z.string().url()),pending:z.boolean(),
     leagues:z.array(LeagueSchema).default([]),
-    scopes:z.array(z.object({league:LeagueSchema,publicUrls:z.array(z.string().url()).default([]),read:InventoryReadStateSchema,eventCount:z.number().int().nonnegative(),feeds:InventoryFeedStateSchema})).default([]),
+    summary:SourceSummarySchema,
+    scopes:z.array(z.object({league:LeagueSchema,publicUrls:z.array(z.string().url()).default([]),read:InventoryReadStateSchema,eventCount:z.number().int().nonnegative(),feeds:InventoryFeedStateSchema,summary:SourceSummarySchema})).default([]),
     collectionMode:z.enum(['listings-only','compatible-feed-discovery']),
     lastAttempt:SourceAttemptSchema.nullable(),listingCount:z.number().int().nonnegative(),
     matchedGameCount:z.number().int().nonnegative(),staleListingCount:z.number().int().nonnegative(),
@@ -420,32 +488,55 @@ export const SourcesSnapshotSchema = z.object({
     compatibleFeedCount:z.number().int().nonnegative(),
     unmatchedListingCount:z.number().int().nonnegative(),
     unmatchedReasons:z.array(z.object({reason:SourceMatchReasonSchema,count:z.number().int().positive()})),
-    links:z.array(z.object({title:z.string(),url:z.string().url(),gameId:z.string().nullable(),league:LeagueSchema.nullable().default(null),
-      observedAt:z.number(),freshness:z.enum(['fresh','stale-live']),evidence:LinkEvidenceSchema.default({kind:'pending'})})),
+    links:z.array(z.object({observationId:z.string().optional(),title:z.string(),url:z.string().url(),gameId:z.string().nullable(),league:LeagueSchema.nullable().default(null),
+      observedAt:z.number(),freshness:z.enum(['fresh','stale-live']),evidence:LinkEvidenceSchema.default({kind:'pending'}),health:FeedHealthSchema,classification:SourceLinkClassificationSchema})),
   })),
   games:z.array(z.object({
     gameId:z.string(),name:z.string(),sourceCount:z.number().int().nonnegative(),
     league:LeagueSchema.optional(),date:z.string().nullable().default(null),feeds:InventoryFeedStateSchema.default({kind:'incomplete',reason:'listings'}),
     uniqueFeedCount:z.number().int().nonnegative(),freeChoiceCount:z.number().int().nonnegative().default(0),
     workingChoiceCount:z.number().int().nonnegative().default(0),sharedRoutes:z.array(SharedRouteSchema).default([]),
-    candidates:z.array(CandidateSummarySchema),sourceLinks:z.array(z.object({sourceId:z.string(),title:z.string(),url:z.string().url(),
-      observedAt:z.number(),freshness:z.enum(['fresh','stale-live']),evidence:LinkEvidenceSchema.default({kind:'pending'})})),
+    health:FeedHealthSchema,watchable:z.boolean(),sources:z.array(z.object({sourceId:z.string(),health:FeedHealthSchema,groupedEvidence:CollectedLinkEvidenceSchema.extend({health:FeedHealthSchema}).nullable()})),
+    candidates:z.array(CandidateSummarySchema),sourceLinks:z.array(z.object({observationId:z.string().optional(),sourceId:z.string(),title:z.string(),url:z.string().url(),
+      observedAt:z.number(),freshness:z.enum(['fresh','stale-live']),evidence:LinkEvidenceSchema.default({kind:'pending'}),health:FeedHealthSchema,classification:SourceLinkClassificationSchema})),
   })),
 });
 export type SourcesSnapshot = z.infer<typeof SourcesSnapshotSchema>;
 export const RoomSourcesSnapshotSchema = z.object({
   revision:z.number(),collecting:z.boolean(),
-  games:z.array(SourcesSnapshotSchema.shape.games.element.pick({gameId:true,candidates:true}).extend({pending:z.boolean()})),
+  games:z.array(SourcesSnapshotSchema.shape.games.element.pick({gameId:true,candidates:true,health:true,watchable:true}).extend({pending:z.boolean()})),
 });
 export type RoomSourcesSnapshot = z.infer<typeof RoomSourcesSnapshotSchema>;
+const SourceIdSchema = z.string().min(1).max(100).regex(/^[a-z0-9][a-z0-9-]*$/);
+const SourceGamesSchema = z.object({
+  sourceId: SourceIdSchema,
+  games: z.array(z.object({
+    gameId: z.string(),
+    name: z.string(),
+    eventRef: ProviderEventRefSchema.optional(),
+    feeds: z.array(z.object({
+      candidateId: z.string(),
+      label: z.string(),
+      availability: CandidateAvailabilitySchema,
+    })).min(1),
+  })),
+});
+export const DeferredRetrySchema=z.object({
+  reason:MediaDeferralReasonSchema.exclude(['cancelled']),phase:MediaPhaseSchema.optional(),
+  retryAfterMs:z.number().int().min(2000).max(300000).optional(),
+}).strict();
+export type DeferredRetry=z.infer<typeof DeferredRetrySchema>;
 export const CommandSchema = z.discriminatedUnion('kind', [
   z.object({kind:z.literal('board')}),
   z.object({kind:z.literal('set-retention'),minutes:FinishedGameRetentionMinutesSchema}),
   z.object({kind:z.literal('sources')}),
   z.object({kind:z.literal('room-sources')}),
+  z.object({kind: z.literal('wait-for-feed'), after: z.number().int().nonnegative()}).strict(),
+  z.object({kind: z.literal('source-games'), sourceId: SourceIdSchema}).strict(),
+  z.object({kind:z.literal('feed-link'),gameId:z.string().min(1).max(100),candidateId:z.string().min(1).max(100)}).strict(),
   z.object({kind:z.literal('check-sources'),gameIds:z.array(z.string().min(1).max(100)).min(1).max(4),retry:z.boolean().default(false)}),
   z.object({kind:z.literal('open'),gameId:z.string().min(1).max(100),manual:z.boolean().default(false),requestId:z.string().uuid().optional(),initialCandidateId:z.string().min(1).max(100).optional()}),
-  z.object({kind:z.literal('session'),sessionId:z.string().uuid(),generation:z.number().int().nonnegative(),candidateId:z.string().max(100).optional(),failure:z.boolean().default(false),retry:z.boolean().default(false)}),
+  z.object({kind:z.literal('session'),sessionId:z.string().uuid(),generation:z.number().int().nonnegative(),candidateId:z.string().max(100).optional(),next:z.literal(true).optional(),ended:z.literal(true).optional(),failure:z.boolean().default(false),retry:z.boolean().default(false),deferred:DeferredRetrySchema.optional()}),
   z.object({kind:z.literal('close'),sessionId:z.string().uuid()}),
   z.object({kind:z.literal('authorize'),sessionId:z.string().uuid(),candidateId:z.string().min(1).max(100),generation:z.number().int().nonnegative()}),
   z.object({kind:z.literal('playback-evidence'),sessionId:z.string().uuid(),candidateId:z.string().min(1).max(100),generation:z.number().int().nonnegative(),evidence:AdvancingVideoSchema}),
@@ -454,14 +545,22 @@ export const CommandSchema = z.discriminatedUnion('kind', [
   z.object({kind:z.literal('streameast-catalog'),catalog:StreameastCatalogSchema}),
   z.object({kind:z.literal('collector-polling'),source:z.enum(['sportsurge-v2','streameast'])}),
   z.object({kind:z.literal('stop')}),
-]);
+]).refine(value=>value.kind!=='session'||!value.deferred||value.retry&&!value.failure&&value.candidateId===undefined,
+  'Deferred playback requires an automatic retry without a failure or selection.')
+  .refine(value=>value.kind!=='session'||!value.next||!value.failure&&!value.retry&&!value.deferred&&!value.ended&&value.candidateId===undefined,
+    'Switching servers cannot be combined with another playback action.')
+  .refine(value=>value.kind!=='session'||!value.ended||!value.failure&&!value.retry&&!value.deferred&&value.candidateId===undefined,
+    'Ended media cannot be combined with another playback action.');
 export type Command = z.infer<typeof CommandSchema>;
 export const ReplySchema = z.discriminatedUnion('kind', [
   z.object({kind:z.literal('board'),board:BoardSchema}),
   z.object({kind:z.literal('sources'),snapshot:SourcesSnapshotSchema}),
   z.object({kind:z.literal('room-sources'),snapshot:RoomSourcesSnapshotSchema}),
+  z.object({kind: z.literal('feed-ready'), revision: z.number().int().nonnegative()}),
+  z.object({kind: z.literal('source-games'), snapshot: SourceGamesSchema}),
+  z.object({kind:z.literal('feed-link'),locator:CandidateLocatorSchema}),
   z.object({kind:z.literal('playback'),playback:PlaybackSchema}),
-  z.object({kind:z.literal('session'),session:SessionSchema,candidates:z.array(CandidateSummarySchema)}),
+  PlaybackSchema.extend({kind:z.literal('session')}),
   z.object({kind:z.literal('authorized'),candidate:CandidateSchema,session:SessionSchema}),
   z.object({kind:z.literal('verification-authorized'),candidate:CandidateSchema,target:VerificationTargetSchema,deadline:z.number().int().nonnegative()}),
   z.object({kind:z.literal('ok')}),
@@ -473,6 +572,12 @@ export const ReplySchema = z.discriminatedUnion('kind', [
     z.object({kind:z.literal('sportsurge-v2'),events:z.array(SportsurgeEventSchema)}),
     z.object({kind:z.literal('streameast'),events:z.array(StreameastEventSchema)}),
   ]).optional()}),
-  z.object({kind:z.literal('error'),status:z.number(),message:z.string(),retryAfter:z.number().int().nonnegative().optional(),code:z.enum(['drain-exhausted']).optional()}),
+  z.object({kind:z.literal('error'),status:z.number(),message:z.string(),retryAfter:z.number().int().nonnegative().optional(),code:z.enum(['drain-exhausted']).optional(),disposition:PlaybackDispositionSchema.optional()}),
 ]);
 export type Reply = z.infer<typeof ReplySchema>;
+export type SnapshotKind = 'board' | 'sources' | 'room-sources';
+export const SnapshotPayloadSchema = z.discriminatedUnion('kind', [
+  z.object({kind: z.literal('snapshot'), body: z.string(), etag: z.string().optional()}),
+  z.object({kind: z.literal('not-modified'), etag: z.string()}),
+]);
+export type SnapshotReply = z.infer<typeof SnapshotPayloadSchema> | Extract<Reply, {kind: 'error'}>;

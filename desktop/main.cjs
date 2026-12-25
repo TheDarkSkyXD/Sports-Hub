@@ -1,5 +1,5 @@
 require('./closed-stdio.cjs');
-const { app, autoUpdater, BrowserWindow, dialog, ipcMain, shell, powerMonitor, Notification, session } = require('electron');
+const { app, autoUpdater, BrowserWindow, WebContentsView, Menu, clipboard, dialog, ipcMain, shell, powerMonitor, Notification, session } = require('electron');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -10,7 +10,8 @@ const { createSportsurgeObserver } = require('./sportsurge-observer.cjs');
 const { createStreameastCollector } = require('./streameast-collector.cjs');
 const { CH, createUpdateService, selectUpdateFeedUrl, defaultUpdateFeedUrl } = require('./update.cjs');
 const { DesktopNsisUpdater } = require('./nsis-updater.cjs');
-const {installSessionSecurity,allowedProjectLink,registerTrustedUi}=require('./security.cjs');
+const {createSettingsOverlay}=require('./settings-overlay.cjs');
+const {installSessionSecurity,allowedProjectLink,registerTrustedUi,feedLinkRequest,openFeedLink}=require('./security.cjs');
 
 app.commandLine.appendSwitch('ignore-connections-limit','127.0.0.1,localhost');
 installSessionSecurity({app,session});
@@ -77,6 +78,7 @@ let sportsurgeCollector;
 let sportsurgeObserver;
 let streameastCollector;
 let update;
+let settingsOverlay;
 const controlToken = randomUUID();
 let runtimeStop = { kind: 'running' };
 let mainFrameFailed = false;
@@ -91,14 +93,20 @@ app.on('second-instance',() => {
 });
 
 function trusted(event) {
+  if(settingsOverlay?.trusted(event))return true;
   if (!win || win.isDestroyed()) return false;
   if (event.sender !== win.webContents) return false;
   if (event.senderFrame !== win.webContents.mainFrame) return false;
   try { return new URL(event.senderFrame.url).origin === origin; } catch { return false; }
 }
 
-function restoreMainFrame() {
-  if (!mainFrameFailed || reloadingMainFrame || !win || win.isDestroyed() || runtimeStop.kind !== 'running') return;
+function restoreMainFrame(replaced = false) {
+  if (reloadingMainFrame || !win || win.isDestroyed() || runtimeStop.kind !== 'running') return;
+  if (!mainFrameFailed) {
+    // The dev server can exit after sending HTML but before serving the room scripts.
+    if (replaced && serverMode === 'dev') win.webContents.reload();
+    return;
+  }
   mainFrameFailed = false;
   reloadingMainFrame = true;
   void win.loadURL(origin).catch(() => { mainFrameFailed = true; }).finally(() => { reloadingMainFrame = false; });
@@ -112,7 +120,7 @@ async function startServer(observerOrigin) {
     onReady:() => {
       sportsurgeCollector?.requestSweep();
       streameastCollector?.requestSweep();
-      restoreMainFrame();
+      restoreMainFrame(localServerReady);
     },
     onHealthy:restoreMainFrame,
   });
@@ -157,10 +165,29 @@ app.whenReady().then(async () => {
   }
   win.show();
   win.focus();
-  win.webContents.setWindowOpenHandler(({url}) => {
+  const feedLinkFailure=()=>{
+    if(win&&!win.isDestroyed())void dialog.showMessageBox(win,{type:'error',message:'This feed link is unavailable.',detail:'The source may have changed. Try again later.'});
+  };
+  function configureUiLinks(contents){
+  contents.setWindowOpenHandler(({url}) => {
     if(allowedProjectLink(url,[defaultUpdateFeedUrl,update?.snapshot().source?.url]))void shell.openExternal(url).catch(()=>{});
+    else void openFeedLink(url,origin,address=>shell.openExternal(address)).catch(feedLinkFailure);
     return {action:'deny'};
   });
+  contents.on('context-menu',(_event,params)=>{
+    const items=[];
+    if(feedLinkRequest(params.linkURL,origin))items.push({id:'copy-feed-link',label:'Copy feed link',
+      click:()=>void openFeedLink(params.linkURL,origin,address=>clipboard.writeText(address)).catch(feedLinkFailure)});
+    if(params.selectionText.trim()){
+      if(items.length)items.push({type:'separator'});
+      items.push({role:'copy'});
+    }
+    if(items.length)Menu.buildFromTemplate(items).popup({window:win});
+  });
+  }
+  configureUiLinks(win.webContents);
+  settingsOverlay=createSettingsOverlay({window:win,origin,ipcMain,registerUi:registerTrustedUi,configureContents:configureUiLinks,
+    createView:webPreferences=>new WebContentsView({webPreferences})});
   win.webContents.on('will-navigate',(event,url) => { if (new URL(url).origin !== origin) event.preventDefault(); });
   win.webContents.on('did-fail-load',(_event,code,_description,url,isMainFrame) => {
     if (isMainFrame && code !== -3 && url === `${origin}/`) mainFrameFailed = true;
@@ -200,11 +227,13 @@ app.whenReady().then(async () => {
     currentVersion,userDataDir:app.getPath('userData'),
     isPackaged:app.isPackaged,platform:process.platform,updater,trusted,feedUrl,
     prepareInstall: async () => {
+      settingsOverlay?.dismiss();
       await waitForUpdateScreen();
       await stopApplicationWork();
     },
     broadcast:status=>{
       if (win && !win.isDestroyed()) win.webContents.send(CH.status,status);
+      settingsOverlay?.broadcast(CH.status,status);
       if (status.state.kind === 'available' && status.state.release) announceUpdate(status.state.release.version);
     },
     log:message=>{ try { fs.mkdirSync(logDir,{recursive:true}); fs.appendFileSync(path.join(logDir,'updates.log'),`${message}\n`); } catch {} },
@@ -232,16 +261,13 @@ app.whenReady().then(async () => {
   app.exit(1);
 });
 app.on('window-all-closed',() => app.quit());
-async function stopServer() {
-  if (!localServer) return;
-  if (localServerReady) {
-    try {
-      await fetch(`${origin}/api/internal/pipeline`,{
-        method:'POST',headers:{'x-sunday-control-token':controlToken},signal:AbortSignal.timeout(5000),
-      });
-    } catch {}
-  }
-  await localServer.stop();
+async function stopPipeline() {
+  if (!localServerReady) return;
+  try {
+    await fetch(`${origin}/api/internal/pipeline`,{
+      method:'POST',headers:{'x-sunday-control-token':controlToken},signal:AbortSignal.timeout(5000),
+    });
+  } catch {}
 }
 
 async function waitForUpdateScreen() {
@@ -280,9 +306,10 @@ function stopApplicationWork() {
     for (const [name, action] of [
       ['local server admission', () => localServer?.beginStop()],
       ['Sportsurge collector', () => sportsurgeCollector?.stop()],
-      ['Sportsurge observer', () => sportsurgeObserver?.stop()],
       ['StreamEast collector', () => streameastCollector?.stop()],
-      ['local server', () => stopServer()],
+      ['pipeline', () => stopPipeline()],
+      ['Sportsurge observer', () => sportsurgeObserver?.stop()],
+      ['local server', () => localServer?.stop()],
     ]) {
       try { await action(); }
       catch (error) { failures.push({ name, error }); }
@@ -321,4 +348,4 @@ app.on('before-quit',event => {
 autoUpdater.on('before-quit-for-update', () => {
   if (runtimeStop.kind === 'stopped') runtimeStop = { kind: 'exiting' };
 });
-app.on('will-quit', () => update?.stop());
+app.on('will-quit', () => {settingsOverlay?.destroy();update?.stop();});

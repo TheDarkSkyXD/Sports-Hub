@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {createFootballCoordinator} from '../lib/football/runtime/composition.ts';
+import type {CandidateProbeResult} from '../lib/football/domain/ports.ts';
 import type {Game,Observation} from '../lib/football/shared.ts';
 import {createProbeResources,probeObserverLease} from '../lib/playback/probe-capacity.ts';
 
@@ -52,7 +53,7 @@ test('the bounded frontier admits one candidate per background game before sibli
   }finally{await coordinator.stop();rmSync(directory,{recursive:true,force:true});}
 });
 
-test('unknown siblings finish their first checks before a due playable recheck',async()=>{
+test('a due renewal runs alongside an active sibling without losing the next first attempt',async()=>{
   const at=Date.parse('2026-10-08T17:00:00Z');
   let now=at;
   const kickoff=at+6*60*60_000;
@@ -89,15 +90,12 @@ test('unknown siblings finish their first checks before a due playable recheck',
     now=at+1_800_000;
     await coordinator.refresh(true);
     releaseSibling();
-    for(let index=0;calls.length<3&&index<100;index++)await new Promise<void>(resolve=>setImmediate(resolve));
-    const snapshot=await coordinator.command({kind:'sources'});
-    assert.deepEqual(calls.slice(0,3),['1','2','3'],JSON.stringify(snapshot));
     for(let index=0;calls.length<4&&index<100;index++)await new Promise<void>(resolve=>setImmediate(resolve));
-    assert.equal(calls[3],'1');
+    assert.deepEqual(calls,['1','2','1','3']);
   }finally{releaseSibling();await coordinator.stop();rmSync(directory,{recursive:true,force:true});}
 });
 
-for(const demanded of [false,true])test(`${demanded?'live first-feed':'background'} permit waiters finish before a due recheck`,async()=>{
+for(const demanded of [false,true])test(`${demanded?'live':'scheduled'} renewals take the next free turn while every game retains coverage`,async()=>{
   const at=Date.parse('2026-10-08T17:00:00Z');
   let now=at;
   const kickoff=at+6*60*60_000;
@@ -112,6 +110,7 @@ for(const demanded of [false,true])test(`${demanded?'live first-feed':'backgroun
     observedAt:at,parserVersion:1}));
   const resources=createProbeResources({httpLimit:8,observerLimit:4,activeBudgetMs:65_000});
   const calls:string[]=[];
+  let active=0,peak=0;
   const pending:Array<{id:string;signal:AbortSignal;release:()=>void}>=[];
   const directory=mkdtempSync(join(tmpdir(),'probe-frontier-priority-'));
   const coordinator=createFootballCoordinator(join(directory,'state.sqlite'),{
@@ -121,16 +120,23 @@ for(const demanded of [false,true])test(`${demanded?'live first-feed':'backgroun
     parseListings:()=>({observations:observations.map(observation=>({...observation,observedAt:now})),outcome:'parsed'}),enrichObservation:value=>value,
     compatiblePlayers:gameId=>[{id:`server-${gameId}`,label:'Server',
       locator:{provider:'gooz' as const,playerId:gameId}}],
-    probeCandidate:(locator,signal,onProgress)=>resources.run(signal,onProgress,async active=>{
-      const release=await probeObserverLease(active);
-      try{
-        assert.equal(locator.provider,'gooz');
-        if(locator.provider!=='gooz')throw new Error('Unexpected provider');
-        calls.push(locator.playerId);
-        if(locator.playerId!=='1000')await new Promise<void>(resolve=>pending.push({id:locator.playerId,signal:active,release:resolve}));
-        return {kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}};
-      }finally{release();}
-    }),
+    probeCandidate:(locator,signal,onProgress)=>{
+      const check=async(signal:AbortSignal):Promise<CandidateProbeResult>=>{
+        peak=Math.max(peak,++active);
+        try{
+          assert.equal(locator.provider,'gooz');
+          if(locator.provider!=='gooz')throw new Error('Unexpected provider');
+          calls.push(locator.playerId);
+          if(locator.playerId!=='1000')await new Promise<void>(resolve=>pending.push({id:locator.playerId,signal,release:resolve}));
+          return {kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}};
+        }finally{active--;}
+      };
+      if(demanded)return check(signal);
+      return resources.run(signal,onProgress,async active=>{
+        const release=await probeObserverLease(active);
+        try{return await check(active);}finally{release();}
+      });
+    },
   });
   try{
     await coordinator.refresh(true);
@@ -139,21 +145,46 @@ for(const demanded of [false,true])test(`${demanded?'live first-feed':'backgroun
     assert.equal(calls.filter(id=>id==='1000').length,1);
     now=at+1_800_000;
     await coordinator.refresh(true);
-    assert.equal(pending.every(job=>!job.signal.aborted),true);
-    pending[0].release();
-    for(let index=0;calls.length<4&&index<100;index++)
+    assert.equal(pending[0].signal.aborted,false,'The older first attempt must retain its turn');
+    assert.equal(pending[1].signal.aborted,false,'Due maintenance must preserve admitted first attempts');
+    assert.deepEqual(calls,['1000','1001','1002'],'Maintenance waits for an occupied turn to finish');
+    assert.equal(active,2);
+    const snapshot=await coordinator.command({kind:'sources'});
+    assert.equal(snapshot.kind,'sources');
+    if(snapshot.kind==='sources'){
+      assert.equal(snapshot.snapshot.checks.active,2);
+      assert.equal(snapshot.snapshot.games.find(row=>row.gameId==='1000')?.workingChoiceCount,1,
+        'A renewal waiting for capacity must leave its game available');
+    }
+    pending[1].release();
+    for(let turn=0;calls.length<5&&turn<100;turn++)
       await new Promise<void>(resolve=>setImmediate(resolve));
-    assert.equal(calls[3],'1003',JSON.stringify(calls));
-    assert.equal(pending[1].signal.aborted,false);
-    for(let next=1;calls.filter(id=>id==='1000').length<2&&next<12;next++){
-      assert.ok(pending[next]);pending[next].release();
+    assert.equal(calls[3],'1000','The renewal starts at the next free turn');
+    assert.equal(pending[0].signal.aborted,false);
+    const acknowledged=await coordinator.command({kind:'sources'});
+    assert.ok(acknowledged.kind==='sources');
+    assert.equal(acknowledged.snapshot.games.find(row=>row.gameId==='1002')?.workingChoiceCount,1,
+      'A completed first attempt retains its proof while maintenance starts');
+    for(let round=0;new Set(calls).size<12&&round<20;round++){
+      for(const job of pending)job.release();
       for(let turn=0;turn<30;turn++)await new Promise<void>(resolve=>setImmediate(resolve));
     }
-    assert.equal(new Set(calls.slice(0,12)).size,12);
-    assert.equal(calls[12],'1000');
-  }finally{
+    assert.deepEqual([...new Set(calls)].sort(),games.map(game=>game.id).sort());
     for(const job of pending)job.release();
-    await coordinator.stop();rmSync(directory,{recursive:true,force:true});
+    for(let turn=0;turn<30;turn++)await new Promise<void>(resolve=>setImmediate(resolve));
+    const completed=await coordinator.command({kind:'sources'});
+    assert.equal(completed.kind,'sources');
+    if(completed.kind==='sources'){
+      assert.deepEqual(completed.snapshot.games.map(row=>[row.gameId,row.workingChoiceCount]).sort(),
+        games.map(game=>[game.id,1]).sort());
+      assert.equal(completed.snapshot.checks.active,0);
+    }
+    assert.equal(calls.filter(id=>id==='1000').length,2);
+    assert.equal(peak,2);
+  }finally{
+    const stopping=coordinator.stop();
+    for(const job of pending)job.release();
+    await stopping;rmSync(directory,{recursive:true,force:true});
   }
 });
 

@@ -86,6 +86,31 @@ test('a same-event upcoming placeholder has no published free server yet',()=>{
   assert.equal(parseDetail(upcoming.replace('se-stream--share','is-pro').replace('<button>Share</button>',`<a class="se-stream__link" href="${premium}">Premium</a>`),event,at,new Map()).reason,'parser-changed');
 });
 
+test('a countdown without navigation belongs only to the single advertised upcoming match', () => {
+  const countdown = `<main class="streameast-video-page">
+    <div class="se-board" data-match-id="12345"></div>
+    <section class="se-countdown"><h2 class="se-countdown__title">Stream starting soon</h2>
+      <div class="se-countdown__timer"></div><p class="se-countdown__match">${event.title}</p>
+    </section></main>`;
+  assert.deepEqual(parseDetail(countdown, event, at, new Map()), {
+    kind: 'collected', at, servers: [], publication: { premium: 0, unknown: 0 },
+  });
+  for (const other of [
+    countdown.replace('12345', '12346'), countdown.replace('Stream starting soon', 'Watch now'),
+    countdown.replace('se-countdown__timer', 'unrecognized'),
+    countdown + '<div class="se-board" data-match-id="12346"></div>',
+    countdown + `<a class="se-stream__link" href="${freeOne}">Watch now</a>`,
+  ]) assert.equal(parseDetail(other, event, at, new Map()).reason, 'parser-changed');
+});
+
+test('desktop and mobile copies of a server are visited and counted only once', () => {
+  const copies = detailHtml + detailHtml;
+  const conflict = detailHtml + detailHtml.replaceAll(freeOne, premium).replaceAll(freeTwo, premium);
+  assert.deepEqual(freeServerUrls(conflict, event), [freeOne, freeTwo]);
+  assert.deepEqual(freeServerUrls(copies, event), [freeOne, freeTwo]);
+  assert.deepEqual(parseDetail(copies, event, at, new Map()), parseDetail(detailHtml, event, at, new Map()));
+});
+
 test('historical mixed catalogs expose only free rows and accept identical free-only retries',()=>{
   const raw:StreameastCatalog={runId:'22222222-2222-4222-8222-222222222222',sequence:0,startedAt:at,
     state:{kind:'complete',at},categories:{ncaaf:{kind:'collected',at},nfl:{kind:'collected',at}},rejectedGames:[],

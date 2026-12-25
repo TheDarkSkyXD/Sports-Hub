@@ -32,7 +32,8 @@ test('inventory retains scheduled events without source links and distinguishes 
   assert.deepEqual(complete.games.map(row=>({id:row.gameId,league:row.league,feeds:row.feeds.kind})),[
     {id:'100',league:'nfl',feeds:'no-feeds'},{id:'101',league:'nfl',feeds:'no-feeds'}]);
   assert.deepEqual(complete.sources[0].scopes[0],{league:'nfl',publicUrls:['https://fixture.example/schedule'],read:{kind:'complete',checkedAt:at},eventCount:0,
-    feeds:{kind:'incomplete',reason:'listings'}});
+    feeds:{kind:'incomplete',reason:'listings'},summary:{status:'empty',attention:false,matchedGameCount:0,incomplete:false,
+      health:{counts:{available:0,waiting:0,queued:0,active:0,deferred:0,scheduled:0,unavailable:0},status:{kind:'no-current-feed'},nextRetryAt:null}}});
   const failed=sourceInventory({...base,attempts:{fixture:{at,outcome:'failed',failure:'blocked'}}});
   assert.deepEqual(failed.sources[0].scopes[0].read,{kind:'incomplete',reason:'failed',checkedAt:at});
   assert.deepEqual(failed.games[0].feeds,{kind:'incomplete',reason:'listings'});
@@ -132,7 +133,7 @@ test('coordinator inventory follows automatic browser detail discovery',async()=
     const reply=await coordinator.command({kind:'sources'});
     if(reply.kind!=='sources')assert.fail('expected sources reply');
     assert.deepEqual(reply.snapshot.sources[0].links[0].evidence,
-      {kind:'missing',checkedAt:at,reason:'no-published-player',retryAt:at+30*60_000});
+      {kind:'missing',checkedAt:at,reason:'no-published-player',retryAt:at+60_000});
   } finally {await coordinator.stop();rmSync(directory,{recursive:true,force:true});}
 });
 

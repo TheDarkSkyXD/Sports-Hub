@@ -1,5 +1,5 @@
 use crate::{
-    event_policy::valid_event_page_pair,
+    event_policy::{same_buffstream_team, valid_event_page_pair},
     html::{HtmlDoc, attr, clean_text, inner_html, select, text, text_without_excluded},
     listing_json::catalog_teams,
     registry::SourceRegistry,
@@ -46,7 +46,17 @@ pub(crate) fn event_page(
     server_url: &str,
     label: String,
 ) -> Option<ResolvedPlayer> {
-    if !valid_event_page_pair(event_url, server_url) {
+    event_page_at(game_id, event_url, server_url, label, None)
+}
+
+pub(crate) fn event_page_at(
+    game_id: &str,
+    event_url: &str,
+    server_url: &str,
+    label: String,
+    kickoff: Option<i64>,
+) -> Option<ResolvedPlayer> {
+    if !crate::event_policy::valid_event_at(event_url, server_url, game_id, kickoff) {
         return None;
     }
     let key = serde_json::to_string(&(game_id, event_url, server_url)).expect("string identity");
@@ -204,8 +214,39 @@ fn isportsurge_nascar_detail(row: &Observation, doc: &HtmlDoc) -> Option<(String
     league.then_some(date).flatten()
 }
 
+pub(crate) fn linked_kickoff(row: &Observation, doc: &HtmlDoc) -> Option<i64> {
+    let cards = doc.select(".match-hero-card");
+    let [card] = cards.as_slice() else {
+        return None;
+    };
+    if let Some(teams) = &row.teams {
+        let names = select(*card, ".hero-team h5");
+        let [first, second] = names.as_slice() else {
+            return None;
+        };
+        if identity(&[clean_text(*first), clean_text(*second)]) != identity(teams) {
+            return None;
+        }
+    }
+    let day = clean_text(*select(*card, ".hero-league-info small").first()?);
+    let time = clean_text(*select(*card, "#timer").first()?);
+    let value = format!("{day}T{time}:00Z");
+    parse_kickoff(&value)
+}
+
 fn generic_enrichment(row: &Observation, body: &str) -> Observation {
     let doc = HtmlDoc::parse(body);
+    if (row.url.starts_with("https://sportsurgez.st/")
+        || row.url.starts_with("https://nbabite.vg/"))
+        && !doc.select(".match-hero-card").is_empty()
+    {
+        let mut enriched = row.clone();
+        if let Some(kickoff) = linked_kickoff(row, &doc) {
+            enriched.kickoff = Some(kickoff);
+            enriched.raw_time = kickoff.to_string();
+        }
+        return enriched;
+    }
     if row.source_id == "sportsurge"
         && matches!(row.league, Some(League::NascarCup | League::NascarTruck))
     {
@@ -232,14 +273,23 @@ fn generic_enrichment(row: &Observation, body: &str) -> Observation {
             return enriched;
         }
     }
-    let text = doc
-        .select("body")
-        .first()
-        .map(|node| text_without_excluded(*node))
-        .unwrap_or_default();
-    let time = first_attr(&doc, "[datetime]", "datetime")
-        .or_else(|| first_attr(&doc, "[data-utc]", "data-utc"))
+    let event_time = |selector: &str, name: &str| {
+        doc.select(selector).into_iter().find_map(|node| {
+            let in_link = std::iter::once(node)
+                .chain(node.ancestors().filter_map(ElementRef::wrap))
+                .any(|parent| parent.value().name() == "a" && attr(parent, "href").is_some());
+            (!in_link)
+                .then(|| attr(node, name).map(str::to_owned))
+                .flatten()
+        })
+    };
+    let time = event_time("[datetime]", "datetime")
+        .or_else(|| event_time("[data-utc]", "data-utc"))
         .or_else(|| {
+            let text = crate::html::text_excluding(
+                *doc.select("body").first()?,
+                &["a", "script", "style", "noscript"],
+            );
             cached_regex!(r"(?i)\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}\s*(?:AM|PM)?\s*ET\b")
                 .unwrap()
                 .find(&normalized(&text))
@@ -253,11 +303,22 @@ fn generic_enrichment(row: &Observation, body: &str) -> Observation {
 }
 
 pub fn enrich_html_observation(row: &Observation, body: &str) -> Option<Observation> {
+    if body.trim_start().starts_with('{')
+        && let Ok(detail) = serde_json::from_str::<crate::source_api::ApiDetail>(body)
+    {
+        return Some(match detail {
+            crate::source_api::ApiDetail::LiveTv { html, .. } if row.source_id == "livetv" => {
+                enrich_livetv(row, &html)
+            }
+            _ => row.clone(),
+        });
+    }
     let source = row.source_id.as_str();
     if source == "livetv" {
         return Some(enrich_livetv(row, body));
     }
     if source == "nflstreams"
+        || row.url.starts_with("https://ccrackstreams.top/watch/")
         || source.starts_with("buffstream-")
         || matches!(
             source,
@@ -266,16 +327,18 @@ pub fn enrich_html_observation(row: &Observation, body: &str) -> Option<Observat
                 | "streamcenter-nhl"
                 | "streamcenter-mlb"
                 | "ppv"
+                | "sportsupa"
                 | "tvapp"
                 | "tvapp-nba"
                 | "tvapp-nhl"
                 | "tvapp-mlb"
                 | "swac"
-                | "streamed"
                 | "livesportpro"
+                | "rockyvideo"
+                | "streamfree"
                 | "sportsbite"
                 | "sportsfeed24"
-                | "foxtrend"
+                | "piratecat"
                 | "buffstreams-f1"
                 | "methstreams-vg-f1"
         )
@@ -338,23 +401,39 @@ fn generic_missing(row: &Observation, body: &str) -> MissingPlayerReason {
 }
 
 pub fn missing_html_reason(row: &Observation, body: &str) -> Option<MissingPlayerReason> {
-    if row.source_id == "foxtrend" {
+    if row.source_id == "buffstreams" && row.url.starts_with("https://buffstreams.tips/") {
         let doc = HtmlDoc::parse(body);
-        let pending = row.kickoff.is_some_and(|kickoff| {
-            doc.select("#ftGate.ft-gate[data-start][data-open][data-kind='RACE DAY']")
-                .iter()
-                .any(|gate| {
-                    attr(*gate, "data-start").and_then(parse_kickoff) == Some(kickoff)
-                        && attr(*gate, "data-open")
-                            .and_then(parse_kickoff)
-                            .is_some_and(|opens| row.observed_at < opens && opens <= kickoff)
-                })
-        });
-        return Some(if pending {
-            MissingPlayerReason::NotYetPublished
-        } else {
-            MissingPlayerReason::NoCompatibleMedia
-        });
+        if first_attr(&doc, "link[rel=canonical]", "href").as_deref() == Some(row.url.as_str())
+            && doc.select("a.fl-row[href]").is_empty()
+            && !doc.select("a.fl-row.fl-off[aria-disabled=true]").is_empty()
+        {
+            return Some(MissingPlayerReason::NotYetPublished);
+        }
+    }
+    if row.url.starts_with("https://sportsurgez.st/") || row.url.starts_with("https://nbabite.vg/")
+    {
+        let doc = HtmlDoc::parse(body);
+        if !doc.select(".match-hero-card").is_empty() {
+            let Some(start) = linked_kickoff(row, &doc) else {
+                return Some(MissingPlayerReason::ConflictingGame);
+            };
+            if row.kickoff.is_some_and(|expected| expected != start) {
+                return Some(MissingPlayerReason::ConflictingGame);
+            }
+            if !doc
+                .select("input[type=hidden][id^=linkk][value],.streams-container iframe[src]")
+                .is_empty()
+            {
+                return Some(MissingPlayerReason::UnsupportedPlayer);
+            }
+            if !doc.select(".streams-container .streams-title").is_empty() {
+                return Some(if start > row.observed_at {
+                    MissingPlayerReason::NotYetPublished
+                } else {
+                    MissingPlayerReason::NoPublishedPlayer
+                });
+            }
+        }
     }
     if row.source_id == "crichd" {
         return Some(crichd_missing(row, body));
@@ -387,13 +466,40 @@ pub fn compatible_html_players(
     body: &str,
     registry: &SourceRegistry,
 ) -> Option<Vec<ResolvedPlayer>> {
+    if registry
+        .get(&row.source_id)
+        .is_some_and(|source| source.family == "wrestling-post")
+    {
+        return Some(
+            match serde_json::from_str::<crate::source_api::ApiDetail>(body) {
+                Ok(crate::source_api::ApiDetail::WrestlingPost { post }) => {
+                    crate::wrestling_posts::players(game_id, row, &post)
+                }
+                _ => Vec::new(),
+            },
+        );
+    }
+    if body.trim_start().starts_with('{')
+        && (matches!(row.source_id.as_str(), "nflstreams" | "livetv") || vipbox_source(row))
+    {
+        return Some(api_players(game_id, row, body));
+    }
     let source = row.source_id.as_str();
-    let players = if registry.get(source).is_some_and(|source| {
-        matches!(
-            source.family.as_str(),
-            "published-events" | "linked-cards" | "microdata" | "wordpress"
-        )
-    }) {
+    let current_buffstreams = source == "buffstreams"
+        && (row.url.starts_with("https://buffstreams.tips/")
+            || row.url.starts_with("https://methstreams1.st/"));
+    let archived_mlbbite =
+        source.starts_with("mlbbite-") && row.url.starts_with("https://methstreams.ch/");
+    let players = if current_buffstreams {
+        channel_players(game_id, row, body)
+    } else if archived_mlbbite
+        || registry.get(source).is_some_and(|source| {
+            matches!(
+                source.family.as_str(),
+                "published-events" | "linked-cards" | "microdata" | "wordpress"
+            )
+        })
+    {
         let name = registry
             .get(source)
             .and_then(|source| source.name.as_deref())
@@ -408,8 +514,6 @@ pub fn compatible_html_players(
         } else {
             Vec::new()
         }
-    } else if source == "foxtrend" {
-        Vec::new()
     } else if source == "livetv" {
         livetv_players(game_id, row, body)
     } else if source == "nflstreams" {
@@ -421,12 +525,8 @@ pub fn compatible_html_players(
             .is_some_and(|source| source.family == "legacy-schedule")
     {
         buffstream_players(game_id, row, body)
-    } else if matches!(
-        source,
-        "streamcenter" | "streamcenter-nba" | "streamcenter-nhl" | "streamcenter-mlb"
-    ) {
-        streamcenter_players(game_id, row, body)
     } else if source.starts_with("methstreams")
+        || source.starts_with("mlbbite-")
         || source.starts_with("crackstreams")
         || source == "buffstreams-f1"
     {
@@ -447,21 +547,6 @@ pub fn resolved_html_players(
     (row.source_id == "crichd").then(|| crichd_players(game_id, row, body))
 }
 
-fn crichd_event_url(value: &str) -> bool {
-    let Ok(url) = Url::parse(value) else {
-        return false;
-    };
-    value == url.as_str()
-        && url.scheme() == "https"
-        && matches!(url.host_str(), Some("crichd.pk" | "m.crichd.pk"))
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && pattern!(r"^/event/[a-z0-9]+(?:-[a-z0-9]+)*$", url.path())
-}
-
 fn crichd_identity(row: &Observation, doc: &HtmlDoc) -> bool {
     let Some(countdown) = doc.select(".data-countdown[data-start]").first().copied() else {
         return false;
@@ -476,6 +561,7 @@ fn crichd_identity(row: &Observation, doc: &HtmlDoc) -> bool {
         .unwrap_or_default();
     let heading = heading
         .strip_suffix(" Live Streaming Online - Crichd")
+        .or_else(|| heading.strip_suffix(" Live Streaming Online - Footy Streams"))
         .unwrap_or(&heading);
     let teams = countdown
         .parent()
@@ -484,7 +570,7 @@ fn crichd_identity(row: &Observation, doc: &HtmlDoc) -> bool {
         .flat_map(|parent| select(parent, ".flex-col.items-center > div"))
         .map(|node| text(node).trim().to_string())
         .collect::<Vec<_>>();
-    crichd_event_url(&row.url)
+    crate::event_policy::crichd_event_slug(&row.url).is_some()
         && kickoff == row.kickoff
         && match &row.teams {
             Some(expected) => teams.len() == 2 && teams.join("|") == expected.join("|"),
@@ -544,56 +630,7 @@ fn crichd_players(game_id: &str, row: &Observation, body: &str) -> Vec<ResolvedP
     players
 }
 
-fn streamcenter_players(game_id: &str, row: &Observation, body: &str) -> Vec<ResolvedPlayer> {
-    let Ok(url) = Url::parse(&row.url) else {
-        return vec![];
-    };
-    let link = cached_regex!(r"^/api/stream-link/iframe/event-espn-league-(football-college-football|basketball-(?:nba|wnba)|hockey-nhl|baseball-mlb)-(\d{5,12})/([a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$").unwrap();
-    let Some(link) = link.captures(url.path()) else {
-        return vec![];
-    };
-    let league = match &link[1] {
-        "football-college-football" => "ncaaf",
-        "hockey-nhl" => "nhl",
-        "baseball-mlb" => "mlb",
-        "basketball-nba" => "nba",
-        "basketball-wnba" => "wnba",
-        _ => return vec![],
-    };
-    if game_id != format!("{}-{}", league, &link[2]) {
-        return vec![];
-    }
-    let doc = HtmlDoc::parse(body);
-    let player = cached_regex!(
-        r"^(?:https:)?//streame\.center/embed/(?:hls|hls2)\.php\?stream=[A-Za-z0-9]{1,40}$",
-    )
-    .unwrap();
-    if !doc
-        .select("iframe[src]")
-        .iter()
-        .any(|node| attr(*node, "src").is_some_and(|url| player.is_match(url)))
-    {
-        return vec![];
-    }
-    let locator_league = match league {
-        "nba" => Some(League::Nba),
-        "wnba" => Some(League::Wnba),
-        "nhl" => Some(League::Nhl),
-        "mlb" => Some(League::Mlb),
-        _ => None,
-    };
-    vec![ResolvedPlayer {
-        id: format!("streamcenter-{}-{}", &link[2], &link[3]),
-        label: "Streamcenter".into(),
-        locator: CandidateLocator::Streamcenter {
-            event_id: link[2].into(),
-            link_id: link[3].into(),
-            league: locator_league,
-        },
-    }]
-}
-
-fn slug(value: &str) -> String {
+pub(crate) fn slug(value: &str) -> String {
     let lower = value.to_lowercase();
     let separated = cached_regex!(r"[^a-z0-9]+")
         .unwrap()
@@ -683,10 +720,9 @@ fn buffstream_players(game_id: &str, row: &Observation, body: &str) -> Vec<Resol
                     },
                     players.len() + 1
                 ),
-            ) {
-                if seen.insert(server) {
-                    players.push(player);
-                }
+            ) && seen.insert(server)
+            {
+                players.push(player);
             }
         }
         return players;
@@ -700,7 +736,9 @@ fn buffstream_players(game_id: &str, row: &Observation, body: &str) -> Vec<Resol
     )) {
         return vec![];
     }
-    let names = teams.clone().map(|name| slug(&name));
+    let college = row.league == Some(League::Ncaaf);
+    let names = teams.each_ref().map(|name| slug(name));
+    let same = |slug: &str, index: usize| same_buffstream_team(slug, &names[index], college);
     let mut players = Vec::new();
     let mut keys = HashMap::new();
     let number =
@@ -717,9 +755,10 @@ fn buffstream_players(game_id: &str, row: &Observation, body: &str) -> Vec<Resol
         let Some(found) = number.captures(url.path()) else {
             continue;
         };
-        if found[1] != format!("{}-vs-{}", names[0], names[1])
-            && found[1] != format!("{}-vs-{}", names[1], names[0])
-        {
+        let Some((left, right)) = found[1].split_once("-vs-") else {
+            continue;
+        };
+        if !(same(left, 0) && same(right, 1) || same(left, 1) && same(right, 0)) {
             continue;
         }
         if let Some(player) = event_page(
@@ -797,15 +836,22 @@ struct LiveSport {
 }
 
 fn livetv_detail(row: &Observation, body: &str) -> Option<(i64, String)> {
-    let id = livetv_event_id(&row.url)?;
+    let event_id = livetv_event_id(&row.url)?;
     let teams = row.teams.as_ref()?;
     let doc = HtmlDoc::parse(body);
     let canonical_value = first_attr(&doc, "link[rel=canonical]", "href")?;
     let og_value = first_attr(&doc, "meta[property='og:url']", "content")?;
     let base = Url::parse(&row.url).ok()?;
-    let canonical = base.join(&canonical_value).ok()?;
+    let mut canonical = base.join(&canonical_value).ok()?;
     let og = base.join(&og_value).ok()?;
-    if livetv_event_id(canonical.as_str()).as_deref() != Some(&id) || og != canonical {
+    if canonical.host_str() == Some("livetv907.me") {
+        if canonical.path() != og.path() {
+            return None;
+        }
+        canonical.set_host(Some("livetv.sx")).ok()?;
+    }
+    if livetv_event_id(canonical.as_str()).as_deref() != Some(event_id.as_str()) || og != canonical
+    {
         return None;
     }
     let mut matches = Vec::new();
@@ -872,13 +918,22 @@ fn enrich_livetv(row: &Observation, body: &str) -> Observation {
 }
 
 fn livetv_players(game_id: &str, row: &Observation, body: &str) -> Vec<ResolvedPlayer> {
+    livetv_players_from(game_id, row, body, body)
+}
+
+fn livetv_players_from(
+    game_id: &str,
+    row: &Observation,
+    body: &str,
+    feed: &str,
+) -> Vec<ResolvedPlayer> {
     let Some((kickoff, _)) = livetv_detail(row, body) else {
         return vec![];
     };
     if row.kickoff != Some(kickoff) {
         return vec![];
     }
-    let doc = HtmlDoc::parse(body);
+    let doc = HtmlDoc::parse(feed);
     let Ok(base) = Url::parse(&row.url) else {
         return vec![];
     };
@@ -1084,10 +1139,110 @@ fn valid_channel_event(event: &ChannelEvent) -> bool {
         }
 }
 
+fn nhlbite_time_matches(doc: &HtmlDoc, row: &Observation) -> bool {
+    if let Some(raw) = first_attr(doc, ".ev-count[data-ts]", "data-ts") {
+        return parse_kickoff(&raw) == row.kickoff;
+    }
+    // Once live, the countdown gives way to the event's JSON-LD start time.
+    let Some([away, home]) = row.teams.as_ref() else {
+        return false;
+    };
+    if doc.select(".ev-count.is-live").is_empty() {
+        return false;
+    }
+    let mut found = false;
+    for script in doc.select("script[type='application/ld+json']") {
+        let Ok(graph) = serde_json::from_str::<serde_json::Value>(&text(script)) else {
+            continue;
+        };
+        let Some(nodes) = graph["@graph"].as_array() else {
+            continue;
+        };
+        for event in nodes.iter().filter(|node| node["@type"] == "SportsEvent") {
+            if found
+                || event["url"] != row.url
+                || event["@id"] != format!("{}#event", row.url)
+                || event["sport"] != "Ice Hockey"
+                || event["name"] != row.title
+                || event["homeTeam"]["name"] != *home
+                || event["awayTeam"]["name"] != *away
+                || event["startDate"]
+                    .as_str()
+                    .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                    .map(|start| start.timestamp_millis())
+                    != row.kickoff
+            {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
 fn channel_players(game_id: &str, row: &Observation, body: &str) -> Vec<ResolvedPlayer> {
+    if row.source_id == "methstreams-nhl"
+        && let Some(path) = crate::event_policy::nhlbite_slug(&row.url)
+    {
+        let doc = HtmlDoc::parse(body);
+        let Some(kickoff) = row
+            .kickoff
+            .and_then(chrono::DateTime::from_timestamp_millis)
+        else {
+            return vec![];
+        };
+        let expected = format!("https://ftrnd.st/event/m-{path}-{}", kickoff.format("%m%d"));
+        if row.league != Some(League::Nhl)
+            || slug(&row.title) != path
+            || catalog_teams(&row.title) != row.teams
+            || first_attr(&doc, "link[rel=canonical]", "href").as_deref() != Some(&row.url)
+            || !nhlbite_time_matches(&doc, row)
+            || !doc
+                .select("h1.ev-title")
+                .iter()
+                .any(|node| clean_text(*node) == format!("{} live stream", row.title))
+            || !doc
+                .select("a.ev-watch[href]")
+                .iter()
+                .any(|node| attr(*node, "href") == Some(&expected))
+        {
+            return vec![];
+        }
+        let mut feeds = Vec::new();
+        let mut seen = HashSet::new();
+        for link in doc.select("section.mbf a.mbf-r[href]") {
+            let Some(url) = attr(link, "href") else {
+                continue;
+            };
+            let Some(number) = url
+                .strip_prefix(&expected)
+                .and_then(|tail| tail.strip_prefix("/main/"))
+            else {
+                continue;
+            };
+            if seen.insert(url)
+                && let Some(feed) =
+                    event_page(game_id, &row.url, url, format!("NHLBite · Main {number}"))
+            {
+                feeds.push(feed);
+            }
+        }
+        if feeds.is_empty() {
+            feeds.extend(event_page(game_id, &row.url, &expected, "NHLBite".into()));
+        }
+        return feeds;
+    }
     let host = match row.source_id.as_str() {
-        "buffstreams-f1" => "buffstreams.ch",
-        "methstreams-vg-f1" => "methstreams.vg",
+        "buffstreams"
+            if row.url.starts_with("https://methstreams1.st/")
+                && matches!(row.league, Some(League::Nba | League::Wnba)) =>
+        {
+            "methstreams1.st"
+        }
+        "buffstreams-f1" if row.url.starts_with("https://buffstreams.ch/") => "buffstreams.ch",
+        "buffstreams" | "buffstreams-f1" => "buffstreams.tips",
+        source if source.starts_with("mlbbite-") => "methstreams.st",
+        "methstreams-vg-f1" if row.url.starts_with("https://methstreams.vg/") => "methstreams.vg",
         source if source.starts_with("methstreams") => "methstreams.st",
         _ => "crackstreams.st",
     };
@@ -1107,6 +1262,7 @@ fn channel_players(game_id: &str, row: &Observation, body: &str) -> Vec<Resolved
                         | League::Motorsport
                 )
             )
+            && row.source_id != "buffstreams"
     {
         return vec![];
     }
@@ -1144,6 +1300,14 @@ fn channel_players(game_id: &str, row: &Observation, body: &str) -> Vec<Resolved
                         == Some(match row.league {
                             Some(League::F1) => "Formula 1",
                             Some(League::Motogp) => "MotoGP",
+                            Some(
+                                League::Wwe
+                                | League::Aew
+                                | League::Tna
+                                | League::Wrestling
+                                | League::Ufc,
+                            ) => "MMA",
+                            Some(League::Boxing) => "Boxing",
                             Some(League::NascarCup) => "NASCAR Cup Series",
                             Some(League::NascarTruck) => "NASCAR Truck Series",
                             _ => "Motorsport",
@@ -1181,14 +1345,21 @@ fn channel_players(game_id: &str, row: &Observation, body: &str) -> Vec<Resolved
     };
     let mut players = Vec::new();
     let mut keys = HashMap::new();
-    for link in doc.select("a.sl-row[href]") {
-        let label = select(link, ".sl-nm")
+    let (link_selector, label_selector) = if host == "buffstreams.tips" {
+        ("a.fl-row[href]:not([aria-disabled=true])", ".fl-nm")
+    } else {
+        ("a.sl-row[href]", ".sl-nm")
+    };
+    for link in doc.select(link_selector) {
+        let label = select(link, label_selector)
             .first()
             .map(|node| text(*node).trim().to_string())
             .unwrap_or_default();
         if label.is_empty()
             || !attr(link, "aria-label").is_some_and(|value| {
                 value.starts_with(&format!("Watch {} on {label} ", event.name))
+                    || host == "methstreams1.st"
+                        && value == format!("Open {label} for {} in a new tab", event.name)
                     || value
                         == format!(
                             "Watch {} on {label}, opens the player in a new tab",
@@ -1220,7 +1391,8 @@ fn channel_players(game_id: &str, row: &Observation, body: &str) -> Vec<Resolved
             continue;
         }
         let name = match row.source_id.as_str() {
-            "buffstreams-f1" => "Buffstreams",
+            "buffstreams" | "buffstreams-f1" => "Buffstreams",
+            source if source.starts_with("mlbbite-") => "MLBBite",
             "methstreams-vg-f1" => "Methstreams VG",
             source if source.starts_with("methstreams") => "Methstreams",
             _ => "Crackstreams",
@@ -1244,15 +1416,16 @@ fn vipbox_page_teams(row: &Observation, doc: &HtmlDoc) -> Option<[String; 2]> {
         .map(|node| clean_text(*node))
         .unwrap_or_default();
     let matcher = if row.source_id.starts_with("vipbox-") {
-        cached_regex!(r"(?i)^(.*?) Streaming Online$").unwrap()
+        cached_regex!(r"(?i)^(.*?) (?:Streaming Online|live stream programme)$").unwrap()
     } else if row.source_id.starts_with("vipboxtv-") {
-        cached_regex!(r"(?i)^Watch (.*?) Online$").unwrap()
+        cached_regex!(r"(?i)^(?:Watch (.*?) Online|Live Stream: (.*?))$").unwrap()
     } else if row.source_id.starts_with("strikeout-") {
-        cached_regex!(r"(?i)^Live (.*?) Streams Online$").unwrap()
+        cached_regex!(r"(?i)^(?:Live (.*?) Streams Online|(.*?) live stream programme)$").unwrap()
     } else {
         cached_regex!(r"(?i)^MLB Live: (.*?) Online$").unwrap()
     };
-    let matched = matcher.captures(&title)?.get(1)?.as_str();
+    let captures = matcher.captures(&title)?;
+    let matched = captures.get(1).or_else(|| captures.get(2))?.as_str();
     let matchup = if matches!(row.source_id.as_str(), "vipbox-nfl" | "strikeout-nfl") {
         matched
             .strip_prefix("MNF with Peyton and Eli-")
@@ -1266,6 +1439,33 @@ fn vipbox_page_teams(row: &Observation, doc: &HtmlDoc) -> Option<[String; 2]> {
         .then(|| [names[0].to_string(), names[1].to_string()])
 }
 
+fn vipbox_page_identity(row: &Observation, doc: &HtmlDoc) -> bool {
+    if row.league == Some(League::Wwe)
+        && matches!(row.source_id.as_str(), "vipbox-wwe" | "strikeout-wwe")
+    {
+        let title = doc
+            .select("h1")
+            .first()
+            .map(|node| clean_text(*node))
+            .unwrap_or_default();
+        let label = title
+            .strip_suffix(" live stream programme")
+            .or_else(|| title.strip_suffix(" Streaming Online"))
+            .or_else(|| {
+                title
+                    .strip_prefix("Live ")
+                    .and_then(|title| title.strip_suffix(" Streams Online"))
+            })
+            .unwrap_or(&title);
+        return row.teams.is_none()
+            && crate::wrestling_posts::show(label).is_some_and(|name| name == row.title);
+    }
+    vipbox_page_teams(row, doc)
+        .as_ref()
+        .zip(row.teams.as_ref())
+        .is_some_and(|(actual, expected)| identity(actual) == identity(expected))
+}
+
 fn vipbox_players(
     game_id: &str,
     row: &Observation,
@@ -1276,14 +1476,10 @@ fn vipbox_players(
     let doc = HtmlDoc::parse(body);
     let config = vipbox_config(body);
     let kickoff = vipbox_kickoff(&config).map(|(_, at)| at);
-    let teams = vipbox_page_teams(row, &doc);
     if first_attr(&doc, "meta[property='og:url']", "content").as_deref() != Some(row.url.as_str())
         || !pattern!(r#""loaded_page"\s*:\s*"stream""#, &config)
         || kickoff != row.kickoff
-        || teams
-            .as_ref()
-            .zip(row.teams.as_ref())
-            .is_none_or(|(page, expected)| identity(page) != identity(expected))
+        || !vipbox_page_identity(row, &doc)
     {
         return if row.source_id == "mlbbox-mlb" {
             vec![]
@@ -1320,9 +1516,10 @@ fn vipbox_players(
         .get(&row.source_id)
         .and_then(|source| source.name.clone())
         .unwrap_or_else(|| row.source_id.replace('-', " "));
-    for node in doc.select("[data-uri]") {
+    for node in doc.select("[data-uri],button[data-openuri]") {
         let label = clean_text(node);
-        let Some(url) = attr(node, "data-uri").and_then(|value| base.join(value).ok()) else {
+        let path = attr(node, "data-uri").or_else(|| attr(node, "data-openuri"));
+        let Some(url) = path.and_then(|value| base.join(value).ok()) else {
             continue;
         };
         if let Some(player) =
@@ -1340,9 +1537,154 @@ fn vipbox_players(
     pages
 }
 
+fn api_players(game_id: &str, row: &Observation, body: &str) -> Vec<ResolvedPlayer> {
+    let Ok(detail) = serde_json::from_str::<crate::source_api::ApiDetail>(body) else {
+        return Vec::new();
+    };
+    let publication = match detail {
+        crate::source_api::ApiDetail::LiveTv { html, feed } if row.source_id == "livetv" => {
+            return livetv_players_from(game_id, row, &html, &feed);
+        }
+        crate::source_api::ApiDetail::Nfl { publication } if row.source_id == "nflstreams" => {
+            let Some(crate::types::ProviderEventRef::Espn {
+                league: League::Nfl,
+                id,
+            }) = &publication.observation.event_ref
+            else {
+                return Vec::new();
+            };
+            if game_id != id && game_id != format!("nfl-{id}") {
+                return Vec::new();
+            }
+            publication
+        }
+        crate::source_api::ApiDetail::Schedule { publications, html } if vipbox_source(row) => {
+            let Some(publication) = publications.into_iter().find(|publication| {
+                crate::source_api::same_publication(&publication.observation, row)
+                    && (row.league != Some(League::Wwe)
+                        || publication.observation.title == row.title)
+            }) else {
+                return Vec::new();
+            };
+            let doc = HtmlDoc::parse(&html);
+            let config = vipbox_config(&html);
+            if first_attr(&doc, "meta[property='og:url']", "content").as_deref()
+                != Some(row.url.as_str())
+                || !pattern!(r#""loaded_page"\s*:\s*"stream""#, &config)
+                || vipbox_kickoff(&config).map(|(_, at)| at) != row.kickoff
+                || !vipbox_page_identity(row, &doc)
+            {
+                return Vec::new();
+            }
+            publication
+        }
+        _ => return Vec::new(),
+    };
+    if !crate::source_api::same_publication(&publication.observation, row) {
+        return Vec::new();
+    }
+    let mut players = Vec::new();
+    let mut seen = HashSet::new();
+    for (index, url) in publication.players.iter().enumerate() {
+        let name = if row.source_id == "nflstreams" {
+            "NFLStreams"
+        } else if row.source_id == "mlbbox-mlb" {
+            "MLBBox"
+        } else if row.source_id.starts_with("strikeout-") {
+            "Strikeout"
+        } else {
+            "VIPBox"
+        };
+        let Some(player) = event_page(
+            game_id,
+            &row.url,
+            url,
+            format!("{name} · Link {}", index + 1),
+        ) else {
+            return Vec::new();
+        };
+        if seen.insert(url) {
+            players.push(player);
+        }
+    }
+    players
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_upcoming_game_is_waiting_for_links() {
+        let registry =
+            SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                .unwrap();
+        let source = registry.get("sportsurgei").unwrap();
+        let start = parse_kickoff("2026-12-18T19:30:00Z").unwrap();
+        let row = crate::published::observation(
+            source,
+            "https://sportsurgez.st/Alabama-Crimson-Tide-vs-Cincinnati-Bearcats/82720".into(),
+            "Alabama Crimson Tide vs Cincinnati Bearcats".into(),
+            "cfb",
+            Some(start),
+            start - 10_000,
+        )
+        .unwrap();
+        let page = r#"<div class="match-hero-card"><div class="hero-league-info">NCAA<small>2026-12-18</small></div>
+            <div class="hero-team"><h5>Alabama Crimson Tide</h5></div><div id="timer">19:30</div>
+            <div class="hero-team"><h5>Cincinnati Bearcats</h5></div></div>
+            <div class="streams-container"><div class="streams-title">Live Streams</div></div>"#;
+        assert_eq!(
+            missing_html_reason(&row, page),
+            Some(MissingPlayerReason::NotYetPublished)
+        );
+        assert_eq!(
+            missing_html_reason(&row, &page.replace("Bearcats", "Huskies")),
+            Some(MissingPlayerReason::ConflictingGame)
+        );
+        let unknown = format!(
+            r#"{page}<input type="hidden" id="linkk1" value="https://example.org/player">"#
+        );
+        assert_eq!(
+            missing_html_reason(&row, &unknown),
+            Some(MissingPlayerReason::UnsupportedPlayer)
+        );
+    }
+
+    #[test]
+    fn linked_cards_bind_the_hero_kickoff_and_ignore_other_game_days() {
+        let registry =
+            SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                .unwrap();
+        let source = registry.get("sportsurgei").unwrap();
+        let at = parse_kickoff("2026-12-18T16:00:00Z").unwrap();
+        let row = crate::published::observation(
+            source,
+            "https://sportsurgez.st/Florida-Atlantic-Owls-vs-UConn-Huskies/82719".into(),
+            "Florida Atlantic Owls vs UConn Huskies".into(),
+            "cfb",
+            None,
+            at,
+        )
+        .unwrap();
+        let body = r#"<div class="match-hero-card">
+            <div class="hero-league-info">NCAA<small>2026-12-18</small></div>
+            <div class="hero-team"><h5>Florida Atlantic Owls</h5></div><div id="timer">16:00</div>
+            <div class="hero-team"><h5>UConn Huskies</h5></div></div>
+            <input type="hidden" id="linkk1" value="https://ftrend.st/event/m-uconn-huskies-vs-florida-atlantic-owls-1218t">
+            <input type="hidden" id="linkk2" value="https://ftrend.st/event/m-uconn-huskies-vs-florida-atlantic-owls-1219t">"#;
+        let timed = enrich_html_observation(&row, body).unwrap();
+        assert_eq!(timed.kickoff, Some(at));
+        let players =
+            |page: &str| crate::published::players("ncaaf-401874405", &timed, page, "Sportsurgei");
+        assert_eq!(players(body).len(), 1);
+        for wrong in [
+            body.replace("Huskies", "Bruins"),
+            body.replace("12-18", "12-17"),
+        ] {
+            assert!(players(&wrong).is_empty());
+        }
+    }
 
     #[test]
     fn html_details_match_the_frozen_collector() {
@@ -1361,7 +1703,6 @@ mod tests {
             "nflstreams",
             "event",
             "motorsports",
-            "streamcenter",
             "crichd",
         ] {
             let input = golden["inputs"]["cases"]
@@ -1405,6 +1746,42 @@ mod tests {
                     "{case} resolved"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn programme_pages_require_the_listed_matchup_and_kickoff() {
+        let registry =
+            SourceRegistry::parse(include_str!("../../../lib/football/source-registry.json"))
+                .unwrap();
+        for (source, event, player) in [
+            (
+                "strikeout-nhl",
+                "https://strikeout.im/nhl/stream-new-jersey-devils-vs-boston-bruins-live",
+                "/nhl/1/new-jersey-devils-vs-boston-bruins-stream",
+            ),
+            (
+                "vipbox-nhl",
+                "https://vipbox.ga/onair/nhl/new-jersey-devils-vs-boston-bruins",
+                "/live/nhl/new-jersey-devils-vs-boston-bruins-1",
+            ),
+        ] {
+            let row: Observation = serde_json::from_value(serde_json::json!({
+                "id": "devils-bruins", "sourceId": source, "url": event, "league": "nhl",
+                "title": "New Jersey Devils vs. Boston Bruins", "teams": ["New Jersey Devils", "Boston Bruins"],
+                "kickoff": 1797699600000i64, "rawTime": "1797699600", "observedAt": 1797594600000i64,
+                "parserVersion": 2
+            })).unwrap();
+            let body = format!(
+                r#"<meta property="og:url" content="{event}">
+                <script>const siteConfig = {{"loaded_page":"stream","event_start_ts":1797699600}}</script>
+                <h1><svg></svg>New Jersey Devils vs. Boston Bruins live stream programme</h1>
+                <button data-uri="{player}">Stream 1</button>"#
+            );
+            let parse = |html: &str| vipbox_players("nhl-401892961", &row, html, &registry);
+            assert_eq!(parse(&body).len(), 1, "{source}");
+            assert!(parse(&body.replace("Boston Bruins", "Ottawa Senators")).is_empty());
+            assert!(parse(&body.replace("1797699600", "1797613200")).is_empty());
         }
     }
 

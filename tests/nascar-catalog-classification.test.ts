@@ -25,24 +25,22 @@ const race: RaceGame = {
   lifecycle: 'scheduled',
 };
 
-test('Streamed catalogs match the Cup race when its series is published in the event ID', () => {
-  for (const sourceId of ['streamed', 'livesportpro']) {
-    const source = SOURCES.find(row => row.id === sourceId);
-    assert.ok(source);
-    const body = JSON.stringify([{ ...event, league: 'f1' }]);
-    const listing = parseListings(source, body, at);
-    assert.equal(listing.outcome, 'parsed');
-    assert.equal(listing.observations.length, 1);
-    const observation = listing.observations[0];
-    assert.equal(observation.league, 'nascar-cup');
-    assert.equal(observation.kickoff, 1791745200000);
-    assert.equal(observation.title, 'Charlotte Motor Speedway — The Chase - Race: Bank of America 400');
-    assert.deepEqual(matchObservation(observation, [race], at), { kind: 'matched', gameId: 'nascar-cup-202610110021' });
-  }
+test('LiveSportPro matches the Cup race when its series is published in the event ID', () => {
+  const source = SOURCES.find(row => row.id === 'livesportpro');
+  assert.ok(source);
+  const body = JSON.stringify([{ ...event, league: 'f1' }]);
+  const listing = parseListings(source, body, at);
+  assert.equal(listing.outcome, 'parsed');
+  assert.equal(listing.observations.length, 1);
+  const observation = listing.observations[0];
+  assert.equal(observation.league, 'nascar-cup');
+  assert.equal(observation.kickoff, 1791745200000);
+  assert.equal(observation.title, 'Charlotte Motor Speedway — The Chase - Race: Bank of America 400');
+  assert.deepEqual(matchObservation(observation, [race], at), { kind: 'matched', gameId: 'nascar-cup-202610110021' });
 });
 
 test('a Truck series event cannot attach to the Cup race at the same venue and time', () => {
-  const source = SOURCES.find(row => row.id === 'streamed');
+  const source = SOURCES.find(row => row.id === 'livesportpro');
   assert.ok(source);
   const truckId = event.id.replace('nascar-cup-series', 'nascar-truck-series');
   const listing = parseListings(source, JSON.stringify([{ ...event, id: truckId, sources: [{ source: 'hotel', id: truckId }] }]), at);
@@ -55,7 +53,7 @@ test('a Truck series event cannot attach to the Cup race at the same venue and t
 });
 
 test('conflicting, missing, or out-of-category NASCAR series evidence cannot classify a Cup race', () => {
-  const source = SOURCES.find(row => row.id === 'streamed');
+  const source = SOURCES.find(row => row.id === 'livesportpro');
   assert.ok(source);
   for (const row of [
     { ...event, title: 'NASCAR Truck Series at Charlotte' },
@@ -69,7 +67,7 @@ test('conflicting, missing, or out-of-category NASCAR series evidence cannot cla
 });
 
 test('an explicit NASCAR ID cannot override a conflicting sport or series in the title', () => {
-  const source = SOURCES.find(row => row.id === 'streamed');
+  const source = SOURCES.find(row => row.id === 'livesportpro');
   assert.ok(source);
   for (const title of [
     'NASCAR Xfinity Series at Charlotte',
@@ -83,7 +81,7 @@ test('an explicit NASCAR ID cannot override a conflicting sport or series in the
 });
 
 test('an explicit NASCAR title cannot override a conflicting sport or series in the event ID', () => {
-  const source = SOURCES.find(row => row.id === 'streamed');
+  const source = SOURCES.find(row => row.id === 'livesportpro');
   assert.ok(source);
   for (const id of [
     'charlotte-nascar-xfinity-series-1791745200',

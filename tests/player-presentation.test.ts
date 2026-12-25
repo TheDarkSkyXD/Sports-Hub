@@ -4,8 +4,23 @@ import test from 'node:test';
 import {CandidateSchema,type Command,type Reply} from '../lib/football/shared.ts';
 import {streamPresentation} from '../lib/stream-server.ts';
 import {expireIdleStreams,registeredResource,revokeSession,touchStreamSession} from '../lib/stream-relay.ts';
-import type {ProviderPlayback,ProviderResource} from '../lib/playback/provider.ts';
-import {readPresentation} from '../lib/playback/presentation.ts';
+import {ProviderDeferredError,type ProviderPlayback,type ProviderResource} from '../lib/playback/provider.ts';
+import {readPresentation,schedulePlayerStart} from '../lib/playback/presentation.ts';
+
+test('a discarded render starts no player and cannot release its replacement',async()=>{
+  const calls:string[]=[];
+  const mount=()=>{
+    calls.push('mount');
+    return ()=>{calls.push('release');};
+  };
+  const discard=schedulePlayerStart(mount);
+  discard();
+  const close=schedulePlayerStart(mount);
+  await Promise.resolve();
+  assert.deepEqual(calls,['mount']);
+  close();
+  assert.deepEqual(calls,['mount','release']);
+});
 
 const player={url:'https://gooz.aapmains.net/new-stream-embed/57069',referer:'https://gooz.aapmains.net/new-stream-embed/57069'};
 const candidate=CandidateSchema.parse({id:'gooz-57069',gameId:'ncaaf-123',label:'Gooz',sourceIds:['gooz'],observedAt:1,availability:{kind:'unknown'},locator:{provider:'gooz',playerId:'57069'}});
@@ -20,6 +35,15 @@ function setup(viewing=false){
   const fallbackUrl=`/api/stream/ncaaf-123/presentation?session=${sessionId}&candidate=gooz-57069&generation=0&intent=fallback`;
   return {sessionId,deadline,input,send,fallbackUrl};
 }
+
+test('capture diagnostics survive the authorized presentation boundary',async()=>{
+  const {sessionId,input,send}=setup();
+  try{
+    const response=await streamPresentation(input,{send,opener:async()=>{throw new ProviderDeferredError(30000,'capture','byte-budget',{captureMs:16248});}});
+    assert.equal(response.status,503);
+    assert.deepEqual(await readPresentation(response),{kind:'deferred',reason:'byte-budget',phase:'capture',retryAfterMs:30000,timings:{captureMs:16248}});
+  }finally{revokeSession(sessionId);}
+});
 
 test('presentation HTTP outcomes settle capacity and upstream deferrals instead of leaving a loading state',async()=>{
   assert.deepEqual(await readPresentation(new Response(null,{status:429})),{kind:'deferred',reason:'capacity',phase:'resolution',retryAfterMs:2000});

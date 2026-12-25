@@ -1,5 +1,5 @@
 use super::model::{Candidate, Game, Observation, SourceEventBinding};
-use crate::types::{CandidateLocator, ExpectedMatchup};
+use crate::types::CandidateLocator;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -342,6 +342,30 @@ pub fn validate_stored_catalog(kind: &str, value: &Value) -> Result<(), String> 
 mod storage_validation_tests {
     use super::*;
     #[test]
+    fn undated_live_evidence_expires_even_when_the_catalog_has_not_changed() {
+        use super::super::matching::UndatedEvidence;
+        let at = 1_800_000_000_000_i64;
+        let event = json!({
+            "url":"https://v2.sportsurge.net/watch-1-nfl-away-home/",
+            "league":"nfl","title":"Away vs Home","teams":["Away","Home"],
+            "sourceStatus":"live","detail":{"kind":"collected","at":at}
+        });
+        let evidence = |time| event_evidence("sportsurge-v2", &event, time).undated;
+        assert!(matches!(evidence(at - 60_001), UndatedEvidence::LiveClaim));
+        assert!(matches!(
+            evidence(at + 1_860_000),
+            UndatedEvidence::RetainedLiveDetail
+        ));
+        assert!(matches!(
+            evidence(at + 1_860_001),
+            UndatedEvidence::LiveClaim
+        ));
+        let observation = event_observation("sportsurge-v2", &event, at).unwrap();
+        assert_eq!(observation.teams.unwrap(), ["Away", "Home"]);
+        assert_eq!(observation.kickoff, None);
+    }
+
+    #[test]
     fn persisted_catalog_schema_rejects_missing_unknown_and_malformed_fields() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../../tests/fixtures/rust-pipeline-store.json"
@@ -381,7 +405,7 @@ pub(crate) fn number(value: &Value) -> i64 {
     value.as_i64().unwrap_or(0)
 }
 pub(crate) fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
-    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+    T::deserialize(value).map_err(|error| error.to_string())
 }
 pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
@@ -393,31 +417,53 @@ pub(crate) fn iso(at: i64) -> Result<String, String> {
 }
 
 pub fn event_observation(kind: &str, event: &Value, at: i64) -> Result<Observation, String> {
-    decode(
-        &json!({"id":format!("{kind}:{}",text(&event["url"])),"sourceId":kind,
-        "url":event["url"],"title":event["title"],"league":event["league"],
-        "teams":event["teams"],"kickoff":event["kickoff"],
-        "rawTime":event["kickoff"].as_i64().map(iso).transpose()?.unwrap_or_default(),
-        "observedAt":at,"parserVersion":1}),
-    )
+    let url: String = decode(&event["url"])?;
+    let league: Option<crate::types::League> = decode(&event["league"])?;
+    let kickoff: Option<i64> = decode(&event["kickoff"])?;
+    let event_ref = match event["espnEventId"].as_str() {
+        Some(id) => Some(crate::types::ProviderEventRef::Espn {
+            league: league.ok_or("Missing ESPN event league")?,
+            id: id.into(),
+        }),
+        None => None,
+    };
+    Ok(Observation {
+        id: format!("{kind}:{url}"),
+        source_id: kind.into(),
+        url,
+        title: decode(&event["title"])?,
+        sport: None,
+        event_ref,
+        league,
+        teams: decode(&event["teams"])?,
+        kickoff,
+        ends_at: None,
+        raw_time: kickoff.map(iso).transpose()?.unwrap_or_default(),
+        observed_at: at,
+        parser_version: 1,
+        legacy_id: None,
+        kickoff_lineage: None,
+    })
 }
 
-pub fn event_evidence(kind: &str, event: &Value, now: i64) -> Value {
-    if kind == "sportsurge-v2" {
-        let detail = &event["detail"];
-        let live = event["sourceStatus"] == "live";
-        json!({"undated":if live && detail["kind"]=="collected" && number(&detail["at"])<=now+60_000 &&
-            now-number(&detail["at"])<=1_860_000 {"retained-live-detail"} else if live {"live-claim"} else {"published-listing"},
-            "externalGameId":null})
+pub fn event_evidence(kind: &str, event: &Value, now: i64) -> super::matching::SourceEventEvidence {
+    use super::matching::UndatedEvidence;
+    let undated = if kind != "sportsurge-v2" {
+        UndatedEvidence::None
+    } else if event["sourceStatus"] != "live" {
+        UndatedEvidence::PublishedListing
     } else {
-        let id = event["espnEventId"].as_str().map(|id| {
-            if event["league"] == "nfl" {
-                id.to_owned()
-            } else {
-                format!("{}-{id}", text(&event["league"]))
-            }
-        });
-        json!({"undated":"none","externalGameId":id})
+        let detail = &event["detail"];
+        let at = number(&detail["at"]);
+        if detail["kind"] == "collected" && at <= now + 60_000 && now - at <= 1_860_000 {
+            UndatedEvidence::RetainedLiveDetail
+        } else {
+            UndatedEvidence::LiveClaim
+        }
+    };
+    super::matching::SourceEventEvidence {
+        undated,
+        external_game_id: None,
     }
 }
 
@@ -466,15 +512,6 @@ pub fn event_candidates(
                     text(&provider["destination"]["url"])
                 )
             );
-            let expected_matchup = if event["teams"].is_null() {
-                None
-            } else {
-                Some(ExpectedMatchup {
-                    league: decode(&event["league"])?,
-                    teams: decode(&event["teams"])?,
-                    kickoff: event["kickoff"].as_i64(),
-                })
-            };
             let candidate = Candidate {
                 id: id.clone(),
                 game_id: game_id.into(),
@@ -485,7 +522,8 @@ pub fn event_candidates(
                     event_id: text(&event["id"]).into(),
                     provider_id: text(&provider["id"]).into(),
                     url: text(&provider["destination"]["url"]).into(),
-                    expected_matchup,
+                    expected_matchup: None,
+                    expected_event: None,
                 },
             };
             if let Some(index) = candidates.iter().position(|row: &Candidate| row.id == id) {
@@ -606,7 +644,7 @@ pub fn catalog_decision(kind: &str, previous: &Value, incoming: &Value) -> &'sta
         let equal = if kind == "streameast" {
             free_catalog(incoming) == free_catalog(current)
         } else {
-            incoming.to_string() == current.to_string()
+            *incoming == *current
         };
         return if equal { "replay" } else { "rejected" };
     }
@@ -854,21 +892,20 @@ pub fn sanitize_catalog(
     {
         return Ok(None);
     }
-    if kind == "sportsurge-v2" {
-        if let Some(events) = catalog["events"].as_array_mut() {
-            for event in events {
-                if let Some(providers) = event
-                    .get_mut("detail")
-                    .and_then(|detail| detail.get_mut("providers"))
-                    .and_then(Value::as_array_mut)
-                {
-                    for provider in providers {
-                        if provider["destination"]["kind"] == "link" {
-                            provider["destination"] =
-                                encode(&crate::browser::sportsurge_destination(text(
-                                    &provider["destination"]["url"],
-                                )))?;
-                        }
+    if kind == "sportsurge-v2"
+        && let Some(events) = catalog["events"].as_array_mut()
+    {
+        for event in events {
+            if let Some(providers) = event
+                .get_mut("detail")
+                .and_then(|detail| detail.get_mut("providers"))
+                .and_then(Value::as_array_mut)
+            {
+                for provider in providers {
+                    if provider["destination"]["kind"] == "link" {
+                        provider["destination"] = encode(&crate::browser::sportsurge_destination(
+                            text(&provider["destination"]["url"]),
+                        ))?;
                     }
                 }
             }
@@ -915,7 +952,7 @@ pub fn sportsurge_candidates(input: &Value) -> Result<Value, String> {
             let observation = event_observation("sportsurge-v2", event, number(&category["at"]))?;
             let decision = matcher.match_event(
                 &observation,
-                &decode(&event_evidence("sportsurge-v2", event, now))?,
+                &event_evidence("sportsurge-v2", event, now),
                 now,
                 input["deadlines"]
                     .get(&observation.id)
@@ -924,7 +961,10 @@ pub fn sportsurge_candidates(input: &Value) -> Result<Value, String> {
             let Some(game_id) = decision.match_result().game_id() else {
                 continue;
             };
-            for candidate in event_candidates("sportsurge-v2", event, game_id)? {
+            for mut candidate in event_candidates("sportsurge-v2", event, game_id)? {
+                if let Some(game) = games.iter().find(|g| g.id == game_id) {
+                    crate::identity::attach_expected(&mut candidate.locator, game);
+                }
                 if let Some(index) = positions.get(&candidate.id) {
                     candidates[*index] = candidate;
                 } else {
@@ -957,7 +997,7 @@ pub fn catalog_operation(operation: &str, args: &Value) -> Result<Value, String>
             encode(&event_candidates(kind, arg(0), text(arg(1)))?)
         }
         "sportsurgeEvidence" | "streameastEvidence" => {
-            Ok(event_evidence(kind, arg(0), number(arg(1))))
+            encode(&event_evidence(kind, arg(0), number(arg(1))))
         }
         "sameSportsurgeEvent" | "sameStreameastEvent" => {
             Ok(json!(same_event(kind, arg(0), arg(1))))
@@ -1041,23 +1081,25 @@ pub fn catalog_view_with_deadlines(
     )
 }
 
-pub fn catalog_view_with_preparation(
+#[cfg(test)]
+thread_local! {
+    pub(super) static VIEW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn catalog_matches<'a>(
     kind: &str,
-    stored: &Value,
-    preparation: std::sync::Arc<super::matching::GamePreparation>,
+    stored: &'a Value,
+    preparation: &std::sync::Arc<super::matching::GamePreparation>,
     now: i64,
     bindings: &[SourceEventBinding],
     deadlines: &std::collections::HashMap<String, i64>,
-) -> Result<Value, String> {
-    let games = preparation.games();
+) -> Result<Vec<(&'a Value, super::matching::SourceEventDecision)>, String> {
     let catalog = &stored["catalog"];
-    let mut views = Vec::new();
-    let mut active = Vec::new();
-    let mut compatible = HashSet::new();
+    let mut matches = Vec::with_capacity(rows(&catalog["events"]).len());
     let finished =
-        super::matching::FinishedGameMatcher::with_preparation(std::sync::Arc::clone(&preparation));
+        super::matching::FinishedGameMatcher::with_preparation(std::sync::Arc::clone(preparation));
     let mut matcher = super::matching::SourceEventMatcher::with_preparation(
-        std::sync::Arc::clone(&preparation),
+        std::sync::Arc::clone(preparation),
         if kind == "sportsurge-v2" {
             super::matching::MatchMode::InventoryLive
         } else {
@@ -1072,8 +1114,7 @@ pub fn catalog_view_with_preparation(
             number(&category["at"])
         };
         let observation = event_observation(kind, event, at)?;
-        let evidence: super::matching::SourceEventEvidence =
-            decode(&event_evidence(kind, event, now))?;
+        let evidence = event_evidence(kind, event, now);
         if finished
             .finished_game_id(&observation, now, evidence.external_game_id.as_deref())
             .is_some()
@@ -1084,28 +1125,50 @@ pub fn catalog_view_with_preparation(
         {
             continue;
         }
-        let decision = encode(&matcher.match_event(
+        let decision = matcher.match_event(
             &observation,
             &evidence,
             now,
             deadlines.get(&observation.id).copied(),
-        ))?;
-        let game_id = decision["gameId"].as_str();
+        );
+        matches.push((event, decision));
+    }
+    Ok(matches)
+}
+
+pub fn catalog_view_with_preparation(
+    kind: &str,
+    stored: &Value,
+    preparation: std::sync::Arc<super::matching::GamePreparation>,
+    now: i64,
+    bindings: &[SourceEventBinding],
+    deadlines: &std::collections::HashMap<String, i64>,
+) -> Result<Value, String> {
+    #[cfg(test)]
+    VIEW_BUILDS.set(VIEW_BUILDS.get() + 1);
+    let games = preparation.games();
+    let catalog = &stored["catalog"];
+    let mut views = Vec::new();
+    let mut active = Vec::new();
+    let mut compatible = HashSet::new();
+    for (event, decision) in catalog_matches(kind, stored, &preparation, now, bindings, deadlines)?
+    {
+        let game_id = decision.match_result().game_id();
         let mut detail = if kind == "streameast" {
             free_detail(&event["detail"])
         } else {
             event["detail"].clone()
         };
-        if kind == "sportsurge-v2" {
-            if let Some(providers) = detail.get_mut("providers").and_then(Value::as_array_mut) {
-                for provider in providers {
-                    if provider["destination"]["kind"] == "link" {
-                        provider["destination"] = json!({"kind":"link"});
-                    }
+        if kind == "sportsurge-v2"
+            && let Some(providers) = detail.get_mut("providers").and_then(Value::as_array_mut)
+        {
+            for provider in providers {
+                if provider["destination"]["kind"] == "link" {
+                    provider["destination"] = json!({"kind":"link"});
                 }
             }
         }
-        let reason = text(&decision["match"]["reason"]);
+        let reason = decision.match_result().reason().unwrap_or_default();
         let public_reason = match reason {
             "not-a-matchup"
             | "unknown-teams"
@@ -1123,17 +1186,18 @@ pub fn catalog_view_with_preparation(
             view["sourceStatus"] = event["sourceStatus"].clone();
         }
         if let Some(game_id) = game_id {
-            if kind == "streameast" && event["league"] == "motorsport" {
-                if let Some(game) = games.iter().find(|game| {
+            if kind == "streameast"
+                && event["league"] == "motorsport"
+                && let Some(game) = games.iter().find(|game| {
                     game.id == game_id
                         && matches!(
                             game.league,
                             crate::types::League::NascarCup | crate::types::League::NascarTruck
                         )
-                }) {
-                    view["title"] = json!(game.name);
-                    view["league"] = encode(&game.league)?;
-                }
+                })
+            {
+                view["title"] = json!(game.name);
+                view["league"] = encode(&game.league)?;
             }
             for candidate in event_candidates(kind, event, game_id)? {
                 compatible.insert(format!("{game_id}:{}", candidate.id));

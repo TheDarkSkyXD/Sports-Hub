@@ -26,7 +26,7 @@ await build({stdin:{contents:`
     window.fixtureSource=source;
     const feed={label:source,url:location.origin+'/api/stream/nba-fixture/index.m3u8?session=00000000-0000-4000-8000-000000000001&candidate='+source+'&generation=0'};
     return <><nav>{['direct','near-deadline','no-progress','progress-freeze','hard-deadline','viewer-retry','viewer-cancel','viewer-too-late','embed','lazy-fallback','lazy-cancel','fallback-expired','late-recovery','timeout','upstream','capacity'].map(value=><button key={value} onClick={()=>{window.fixtureFastTimeout=value==='timeout';setMounted(true);setSource(value)}}>{value}</button>)}<button onClick={()=>setDialog(true)}>Open settings</button><button onClick={()=>setMounted(false)}>Remove player</button></nav>
-      <main>{mounted&&<ManagedPlayer purpose={source==='capacity'?'verification':undefined} feed={feed} focused={false} audible={audible} playing={playing} volume={volume} defaultQuality="auto" onPlayingChange={setPlaying} onAudibleChange={setAudible} onVolumeChange={setVolume} onDecoded={(_url,proof,timings)=>{window.fixtureProofs.push({source,proof,timings})}} onFatal={(_url,reason,phase)=>window.fixtureFailures.push({source,reason,phase})} onDeferred={(_url,reason,details)=>window.fixtureDeferrals.push({source,reason,...details})} onRetry={()=>{window.fixtureRetries++;setMounted(false)}}/>}</main>
+      <main>{mounted&&<ManagedPlayer purpose={source==='capacity'?'verification':undefined} feed={feed} focused={source==='embed'} audible={audible} playing={playing} volume={volume} defaultQuality="auto" onPlayingChange={setPlaying} onAudibleChange={setAudible} onVolumeChange={setVolume} onDecoded={(_url,proof,timings)=>{window.fixtureProofs.push({source,proof,timings})}} onFatal={(_url,reason,phase)=>window.fixtureFailures.push({source,reason,phase})} onDeferred={(_url,reason,details)=>window.fixtureDeferrals.push({source,reason,...details})} onRetry={()=>{window.fixtureRetries++;setMounted(false)}}/>}</main>
       {dialog&&<div role="dialog"><strong>Settings</strong><button onClick={()=>setDialog(false)}>Close settings</button></div>}</>;
   }
   window.fixtureProofs=[];window.fixtureFailures=[];window.fixtureDeferrals=[];window.fixtureRetries=0;window.fixtureActivity=[];
@@ -34,19 +34,32 @@ await build({stdin:{contents:`
   createRoot(document.getElementById('root')).render(<Fixture/>);
 `,resolveDir:root,loader:'tsx'},bundle:true,platform:'browser',format:'iife',jsx:'automatic',
   define:{'process.env.NODE_ENV':'"production"'},outfile:resolve(directory,'fixture.js'),logLevel:'silent'});
-await writeFile(resolve(directory,'preload.cjs'),`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('sundayPlayer',{
-  mount:value=>ipcRenderer.invoke('media-audit-ui:mount',value),update:value=>ipcRenderer.invoke('media-audit-ui:update',value),release:value=>ipcRenderer.invoke('media-audit-ui:release',value),
-  subscribe:listener=>{const wrapped=(_event,value)=>listener(value);ipcRenderer.on('sunday-player:state',wrapped);return()=>ipcRenderer.removeListener('sunday-player:state',wrapped);}
-});`);
+await build({stdin:{contents:`
+  import React from 'react';
+  import {createRoot} from 'react-dom/client';
+  import PlayerControlsPage from './app/player-controls/page';
+  createRoot(document.getElementById('root')).render(<PlayerControlsPage/>);
+`,resolveDir:root,loader:'tsx'},bundle:true,platform:'browser',format:'iife',jsx:'automatic',
+  define:{'process.env.NODE_ENV':'"production"'},outfile:resolve(directory,'controls.js'),logLevel:'silent'});
+await writeFile(resolve(directory,'preload.cjs'),`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('sundayPlayer',Object.freeze({
+  mount:value=>ipcRenderer.invoke('media-audit-ui:mount',value),update:value=>ipcRenderer.invoke('media-audit-ui:update',value),
+  control:value=>ipcRenderer.invoke('media-audit-ui:control',value),release:value=>ipcRenderer.invoke('media-audit-ui:release',value),
+  subscribe:listener=>{if(typeof listener!=='function')return()=>{};const wrapped=(_event,value)=>listener(value);ipcRenderer.on('sunday-player:state',wrapped);return()=>ipcRenderer.removeListener('sunday-player:state',wrapped);}
+}));`);
 
 async function verify(root,directory){
   const require=process.mainModule.require.bind(process.mainModule),{BrowserWindow,WebContentsView,session,ipcMain}=process.mainModule.require('electron');
   const {join}=require('node:path'),fs=require('node:fs/promises'),{randomUUID}=require('node:crypto');
   const {createIsolatedPlayers}=require(join(root,'desktop/isolated-player.cjs'));
   const own=session.fromPartition('media-ui-host-'+randomUUID()),views=[],sessions=[],requests=[],presentationRequests=[],presentationMoments=[];
+  const mediaViews=new Set(),controlsViews=[],loadingContents=[],mountedViews=new Map(),rendererErrors=[];
+  const captureErrors=contents=>contents.on('console-message',details=>{
+    if(details.level==='error'||details.level==='warning')rendererErrors.push({level:details.level,message:details.message,line:details.lineNumber,source:details.sourceId});
+  });
   const origin='http://127.0.0.1:9000',capabilities={};
   let nearDeadlineReadyAt=0,nearDeadlineFallbackSnapshot=null;
   const media=await fs.readFile(join(directory,'fixture.mp4'));
+  const playerStyles=await fs.readFile(join(root,'app/globals.css'),'utf8');
   function video(request){
     const range=/^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range')||'');
     const start=range?Number(range[1]):0,end=range&&range[2]?Math.min(media.length-1,Number(range[2])):media.length-1;
@@ -54,8 +67,10 @@ async function verify(root,directory){
   }
   own.protocol.handle('http',async request=>{
     const url=new URL(request.url);
-    if(url.pathname==='/')return new Response(`<!doctype html><style>body{margin:0;background:#181a20;color:white;font:16px sans-serif}nav{height:50px;display:flex;gap:10px;align-items:center}button{padding:8px}main{height:440px;width:780px;margin:12px}.native-player{height:100%;width:100%;position:relative}video{height:100%;width:100%}.player-message{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:12px}.player-control-row{display:flex;align-items:center;gap:10px}.player-source{flex:1}[role=dialog]{position:fixed;z-index:100;inset:130px 220px;background:#335;padding:25px}</style><div id="root"></div><script src="/fixture.js"></script>`,{headers:{'content-type':'text/html'}});
+    if(url.pathname==='/')return new Response(`<!doctype html><style>body{margin:0;background:#181a20;color:white;font:16px sans-serif}nav{height:50px;display:flex;gap:10px;align-items:center}button{padding:8px}main{height:440px;width:780px;margin:12px}.native-player{height:100%;width:100%;position:relative}.isolated-player-slot{position:absolute;inset:0}video{height:100%;width:100%}.player-message{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:12px}.player-control-row{display:flex;align-items:center;gap:10px}.player-source{flex:1}[role=dialog]{position:fixed;z-index:100;inset:130px 220px;background:#335;padding:25px}</style><div id="root"></div><script src="/fixture.js"></script>`,{headers:{'content-type':'text/html'}});
     if(url.pathname==='/fixture.js')return new Response(await fs.readFile(join(directory,'fixture.js')),{headers:{'content-type':'text/javascript'}});
+    if(url.pathname==='/player-controls')return new Response(`<!doctype html><style>${playerStyles}</style><div id="root"></div><script src="/controls.js"></script>`,{headers:{'content-type':'text/html'}});
+    if(url.pathname==='/controls.js')return new Response(await fs.readFile(join(directory,'controls.js')),{headers:{'content-type':'text/javascript'}});
     if(url.pathname.endsWith('/presentation')){
       const candidate=url.searchParams.get('candidate'),intent=url.searchParams.get('intent');
       presentationRequests.push(request.url);
@@ -96,16 +111,34 @@ async function verify(root,directory){
         if(url.href==='https://embed.st/embed/basketball/game/2')return new Response('<!doctype html><body style="margin:0"><div id="player"><video style="width:640px;height:360px"></video></div>',{headers:{'content-type':'text/html'}});
         if(url.href==='https://media-fixture.example/game.mp4')return video(request);
         return new Response('',{status:404});});return player;},
-    createView(preferences){const view=new WebContentsView({webPreferences:preferences});views.push(view);return view;}});
+    createView(preferences){const view=new WebContentsView({webPreferences:preferences});views.push(view);captureErrors(view.webContents);
+      if(preferences.preload?.endsWith('player-controls-preload.cjs'))controlsViews.push(view);
+      else if(preferences.session===own)loadingContents.push(view.webContents);
+      else mediaViews.add(view);
+      return view;}});
   const host=new BrowserWindow({show:false,width:850,height:620,webPreferences:{session:own,preload:join(directory,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false,autoplayPolicy:'no-user-gesture-required'}});
+  captureErrors(host.webContents);
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  async function until(expression,message,timeout=10000){const end=Date.now()+timeout;while(Date.now()<end){if(await host.webContents.executeJavaScript(expression))return;await wait(100);}throw new Error(message);}
+  async function until(expression,message,timeout=10000){const end=Date.now()+timeout;while(Date.now()<end){if(await(typeof expression==='function'?expression():host.webContents.executeJavaScript(expression)))return;await wait(100);}throw new Error(message);}
   const click=label=>host.webContents.executeJavaScript(`(()=>{const button=[...document.querySelectorAll('button')].find(button=>button.textContent===${JSON.stringify(label)}||button.getAttribute('aria-label')===${JSON.stringify(label)});if(!button)throw new Error('Missing control');button.click();})()`,true);
-  const active=()=>views.filter(view=>{try{return !view.webContents.isDestroyed();}catch{return false;}});
+  const active=()=>[...mediaViews].filter(view=>{try{return !view.webContents.isDestroyed();}catch{return false;}});
+  const currentControls=()=>controlsViews.find(view=>!view.webContents.isDestroyed()&&view.getVisible());
+  const clickControl=label=>{
+    const contents=currentControls()?.webContents;if(!contents)throw new Error('Current native controls are unavailable');
+    return contents.mainFrame.executeJavaScript(`(()=>{const button=[...document.querySelectorAll('button')].find(button=>button.getAttribute('aria-label')===${JSON.stringify(label)});if(!button)throw new Error(${JSON.stringify('Missing native control: ')}+${JSON.stringify(label)});button.click();})()`,true);
+  };
   let stage='setup',isolatedCaptureFailure=null;
   try{
     factory.registerHost(host,origin,'viewing');
-    for(const action of ['mount','update','release'])ipcMain.handle('media-audit-ui:'+action,async(event,value)=>{try{await factory[action](event,value);return {kind:'ready'};}catch(error){if(error.name==='PlayerCapacityError')return {kind:'capacity'};throw error;}});
+    for(const action of ['mount','update','control','release'])ipcMain.handle('media-audit-ui:'+action,async(event,value)=>{
+      if(event.sender!==host.webContents||event.senderFrame!==host.webContents.mainFrame)throw new Error('Unowned fixture player command');
+      try{
+        const before=action==='mount'?new Set(mediaViews):null;
+        const result=await factory[action](event,value);
+        if(before){const created=[...mediaViews].filter(view=>!before.has(view));if(created.length!==1)throw new Error('Mount did not allocate one owned media view');mountedViews.set(value.capability,created[0]);}
+        return action==='control'?result:{kind:'ready'};
+      }catch(error){if(error.name==='PlayerCapacityError')return {kind:'capacity'};throw error;}
+    });
     for(const candidateId of ['embed','near-deadline','no-progress','progress-freeze','hard-deadline','lazy-fallback','lazy-cancel','fallback-expired','late-recovery','timeout','upstream'])capabilities[candidateId]=await factory.offer({target:{sessionId:randomUUID(),candidateId,gameId:'nba-fixture',generation:0},player:{url:'https://embed.st/embed/basketball/game/'+(['timeout','upstream'].includes(candidateId)?'2':'1'),referer:'https://ppv.st/events/game'}});
     await host.loadURL(origin+'/');host.showInactive();
     await until(`window.fixtureProofs?.some(value=>value.source==='direct')`,'Progressive ManagedPlayer did not decode');
@@ -153,15 +186,17 @@ async function verify(root,directory){
     const viewerTooLate={requests:presentationRequests.filter(value=>new URL(value).searchParams.get('candidate')==='viewer-too-late').length,
       label:await host.webContents.executeJavaScript(`document.querySelector('.player-message strong')?.textContent`)};
     await click('embed');await until(`window.fixtureProofs.some(value=>value.source==='embed')`,'Isolated ManagedPlayer did not decode');
-    const embed=active()[0],contents=embed.webContents;
-    const sample=()=>contents.executeJavaScript(`(()=>{const v=document.querySelector('video');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,paused:v.paused,volume:v.volume,muted:v.muted}})()`);
+    const embed=mountedViews.get(capabilities.embed);if(!embed||embed.webContents.isDestroyed())throw new Error('The current embed does not own a media view');
+    const contents=embed.webContents;
+    const sample=()=>contents.mainFrame.executeJavaScript(`(()=>{const v=document.querySelector('video');if(!v)throw new Error('Owned embed has no video');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,paused:v.paused,volume:v.volume,muted:v.muted}})()`);
     stage='controls';const initial=await sample(),bounds=embed.getBounds();
-    await click('Pause stream');await wait(700);const paused=await sample();
-    await click('Play stream');await wait(2200);const resumed=await sample();
-    await click('Unmute stream');await wait(600);const audio=await sample();
+    await until(async()=>{const controls=currentControls();return !!controls&&await controls.webContents.mainFrame.executeJavaScript(`!!document.querySelector('button[aria-label="Pause stream"]')`);},'Native controls did not bind the focused embed');
+    await clickControl('Pause stream');await wait(700);const paused=await sample();
+    await clickControl('Play stream');await wait(2200);const resumed=await sample();
+    await clickControl('Unmute stream');await wait(600);const audio=await sample();
     await click('Open settings');await wait(600);const dialogHidden=!embed.getVisible()&&contents.isAudioMuted();
     await click('Close settings');await wait(600);const dialogRestored=embed.getVisible();
-    stage='fullscreen';await click('Fullscreen stream');await until(`!!document.fullscreenElement`,'Fullscreen did not enter');await wait(600);
+    stage='fullscreen';await clickControl('Fullscreen stream');await until(`!!document.fullscreenElement`,'Fullscreen did not enter');await wait(600);
     const fullscreen={bounds:embed.getBounds(),active:await host.webContents.executeJavaScript('!!document.fullscreenElement')};
     await host.webContents.executeJavaScript('document.exitFullscreen()');await wait(600);
     stage='host-capture';await fs.writeFile(join(directory,'player-controls.png'),(await host.webContents.capturePage()).toPNG());
@@ -193,7 +228,7 @@ async function verify(root,directory){
     const lateRequests=presentationRequests.filter(value=>new URL(value).searchParams.get('candidate')==='late-recovery');
     const lateRecovery={fallbackRequests:lateRequests.filter(value=>new URL(value).searchParams.get('intent')==='fallback').length,
       longTimeouts:await host.webContents.executeJavaScript(`window.fixtureTimeouts.filter(value=>value>=50000&&value<=60000)`),activeViews:active().length};
-    await click('timeout');await until(`window.fixtureFailures.some(value=>value.source==='timeout')`,'The non-decoding player did not reach its startup timeout');await wait(200);
+    await click('timeout');await until(`window.fixtureDeferrals.some(value=>value.source==='timeout'&&value.reason==='timeout')`,'The non-decoding player did not defer its startup timeout');await wait(200);
     const failedViews=active().length;
     host.webContents.send('sunday-player:state',{capability:capabilities.timeout,kind:'decoded',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:2100,mediaAdvanceMs:2100,presentedFrames:50}});await wait(100);
     const terminal={activeViews:failedViews,lateProofs:await host.webContents.executeJavaScript(`window.fixtureProofs.filter(value=>value.source==='timeout').length`)};
@@ -206,10 +241,11 @@ async function verify(root,directory){
     await click('capacity');await until(`!![...document.querySelectorAll('button')].find(button=>button.textContent==='Try again')`,'Capacity response did not expose retry');
     await click('Try again');const retries=await host.webContents.executeJavaScript('window.fixtureRetries');
     return {direct,nearDeadline,noProgress,progressFreeze,hardDeadline,viewerRetry,canceledRetryRequests,viewerTooLate,initial,bounds,paused,resumed,audio,dialogHidden,dialogRestored,fullscreen,switched,removed,canceledFallback,expiredFallback,lateRecovery,terminal,upstream,retries,isolatedCaptureFailure,
-      proofs:await host.webContents.executeJavaScript('window.fixtureProofs'),failures:await host.webContents.executeJavaScript('window.fixtureFailures'),deferrals:await host.webContents.executeJavaScript('window.fixtureDeferrals'),sessionAllocations:sessions.length};
+      proofs:await host.webContents.executeJavaScript('window.fixtureProofs'),failures:await host.webContents.executeJavaScript('window.fixtureFailures'),deferrals:await host.webContents.executeJavaScript('window.fixtureDeferrals'),sessionAllocations:sessions.length,rendererErrors,
+      loading:{allocations:loadingContents.length,closed:loadingContents.every(contents=>contents.isDestroyed())}};
   }catch(error){return {failure:error.message,failureStack:error.stack,stage,presentationRequests,playerRequests:requests,views:views.length,
-    body:!host.isDestroyed()?await host.webContents.executeJavaScript('document.body.innerText'):null};}
-  finally{await factory.stop();for(const action of ['mount','update','release'])ipcMain.removeHandler('media-audit-ui:'+action);host.destroy();own.protocol.unhandle('http');for(const player of sessions)player.protocol.unhandle('https');}
+    rendererErrors,body:!host.isDestroyed()?await host.webContents.executeJavaScript('document.body.innerText'):null};}
+  finally{await factory.stop();for(const action of ['mount','update','control','release'])ipcMain.removeHandler('media-audit-ui:'+action);host.destroy();own.protocol.unhandle('http');for(const player of sessions)player.protocol.unhandle('https');}
 }
 
 const targets=await(await fetch('http://127.0.0.1:9331/json/list')).json();
@@ -249,7 +285,9 @@ try{
   assert.ok(result.lateRecovery.longTimeouts.every(value=>value<=60000));assert.equal(result.lateRecovery.activeViews,0);
   assert.deepEqual(result.terminal,{activeViews:0,lateProofs:0});
   assert.deepEqual(result.upstream,{activeViews:0,lateProofs:0});
-  assert.deepEqual(result.failures,[{source:'timeout',reason:'playback',phase:'decode'}]);
+  assert.deepEqual(result.failures,[]);
+  assert.ok(result.loading.allocations>0);assert.equal(result.loading.closed,true);
+  assert.deepEqual(result.deferrals.filter(value=>value.source==='timeout'),[{source:'timeout',reason:'timeout',phase:'decode',retryAfterMs:30000}]);
   assert.deepEqual(result.deferrals.find(value=>value.source==='upstream'),{source:'upstream',reason:'upstream',phase:'decode',retryAfterMs:30000});
   assert.deepEqual(result.deferrals.find(value=>value.source==='capacity'),{source:'capacity',reason:'capacity',phase:'resolution',retryAfterMs:2000});
 }finally{socket.close();}

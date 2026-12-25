@@ -35,12 +35,17 @@ test('confirmed empty category sleeps for five hours and remains complete',async
     if(snapshot.kind==='sources'){assert.equal(snapshot.snapshot.sources[0].lastAttempt?.outcome,'empty');assert.equal(snapshot.snapshot.sources[0].scopes[0].read.kind,'complete');}
     await advance(5*60*60_000);assert.equal(reads(),2);});
 });
-test('active category discovers new listings every thirty minutes',async()=>{
-  await fixture(async({advance,reads})=>{await advance(29*60_000);assert.equal(reads(),1);await advance(30*60_000);assert.equal(reads(),2);},start+10*60*60_000,true);
+test('an uncovered game refreshes its listing after fifteen minutes',async()=>{
+  await fixture(async({advance,reads})=>{await advance(15*60_000-1);assert.equal(reads(),1);await advance(15*60_000);assert.equal(reads(),2);},start+10*60*60_000,true);
 });
-test('missing event wakes an empty category two hours before official kickoff',async()=>{
-  await fixture(async({advance,reads})=>{await advance(3*60*60_000-30_001);assert.equal(reads(),1);await advance(3*60*60_000);assert.equal(reads(),2);
-    await advance(3.5*60*60_000);assert.equal(reads(),3);},start+5*60*60_000);
+test('a missing event wakes an empty category more frequently before kickoff',async()=>{
+  await fixture(async({advance,reads})=>{
+    await advance(15*60_000);assert.equal(reads(),2);
+    await advance(60*60_000);assert.equal(reads(),3);
+    await advance(70*60_000);assert.equal(reads(),4);
+    await advance(180*60_000);assert.equal(reads(),5);
+    await advance(181*60_000);assert.equal(reads(),6);
+  },start+5*60*60_000);
 });
 for(const published of [false,true])
 test(`unchanged ${published?'published':'empty'} details survive restart and follow their refresh cadence`,async()=>{
@@ -60,11 +65,12 @@ test(`unchanged ${published?'published':'empty'} details survive restart and fol
   try{
     await step(0);assert.equal(details,1);
     await step(30);await step(60);await step(90);assert.equal(details,4);assert.equal(saved().polling?.unchangedChecks,3);
-    assert.equal(saved().nextEligibleAt,clock+(published?30*60_000:5*60*60_000));
+    assert.equal(saved().nextEligibleAt,clock+15*60_000);
     await coordinator.stop();coordinator=createFootballCoordinator(path,options);
-    await step(120);assert.equal(details,published?5:4);
-    await step(390);assert.equal(details,published?6:5);
-    playerId='2';await step(600);assert.equal(details,published?7:6);assert.equal(saved().polling?.unchangedChecks,0);
+    await step(104);assert.equal(details,4);
+    await step(105);assert.equal(details,5);
+    await step(390);assert.equal(details,6);
+    playerId='2';await step(600);assert.equal(details,7);assert.equal(saved().polling?.unchangedChecks,0);
     fail=true;await step(630);assert.equal(saved().outcome,'failed');assert.equal(saved().polling,undefined);
     fail=false;await step(635);assert.equal(saved().polling?.unchangedChecks,0);
     await step(665);assert.equal(saved().polling?.unchangedChecks,1);

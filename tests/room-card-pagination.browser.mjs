@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { SourcesSnapshotSchema } from '../lib/football/shared.ts';
+import { FeedHealthSchema, SourcesSnapshotSchema } from '../lib/football/shared.ts';
 import { roomSources } from '../lib/football/domain/source-inventory.ts';
 
 const now = Date.now();
@@ -17,9 +17,15 @@ const board = {
   leagues: { nfl: { week: 4, scoresAt: new Date(now).toISOString(), sourceAt: null, errors: [] } },
   games: Array.from({ length: 407 }, (_, index) => game(index + 1)),
 };
+const emptyHealth = FeedHealthSchema.parse({
+  counts: { available: 0, waiting: 0, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'no-current-feed' }, nextRetryAt: null,
+});
 const sources = {
   at: now, revision: 1, windowStartAt: now - 60_000, lastDiscoveryAt: null,
   browserCollectorsAvailable: false, scheduleScopes: [{ league: 'nfl', read: { kind: 'complete', checkedAt: now } }],
+  overview: ['all', 'nfl'].map(scope => ({ scope, gameCount: 0, unclassifiedGameCount: 0,
+    health: emptyHealth, scheduleComplete: true })),
   sportsurgeV2: { current: null, lastComplete: null, previous: null },
   streameast: { current: null, lastComplete: null, previous: null }, sources: [], games: [],
 };

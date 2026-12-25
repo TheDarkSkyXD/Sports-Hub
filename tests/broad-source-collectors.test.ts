@@ -19,7 +19,7 @@ const team=(name:string)=>({name,short:name,abbreviation:name,color:'112233',sco
 
 test('captured catalogs normalize dated events and leave stale channels out',()=>{
   const cases=[
-    ['streamed','streamed.json'],['livesportpro','livesportpro.json'],
+    ['livesportpro','livesportpro.json'],
     ['sportsbite','sportsbite.json'],['crichd','crichd-home.html'],
   ] as const;
   for(const [id,name] of cases){
@@ -37,16 +37,16 @@ test('captured catalogs normalize dated events and leave stale channels out',()=
   assert.ok(result.observations.some(row=>row.title==='F1 Singapore Grand Prix vs Live'&&row.league==='f1'));
 });
 
-test('Streamed listing matches one game and resolves a durable player reference',async()=>{
-  const body=fixture('streamed.json');
-  const observation=parseListings(source('streamed'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
+test('LiveSportPro listing matches one game and resolves a durable player reference',async()=>{
+  const body=fixture('livesportpro.json');
+  const observation=parseListings(source('livesportpro'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
   assert.ok(observation);
   const game:Game={id:'401892458',league:'nhl',name:observation.title,date:new Date(observation.kickoff!).toISOString(),
     away:team('Buffalo Sabres'),home:team('Dallas Stars'),status:'pre',lifecycle:'scheduled',detail:'',redzone:false};
   assert.deepEqual(matchObservation(observation,[game],at),{kind:'matched',gameId:game.id});
   const event=JSON.parse(body).find((row:{id:string})=>observation.url.endsWith(row.id));
   const players=await resolvePlayers(game.id,observation,JSON.stringify(event),new AbortController().signal,async url=>{
-    if(url.endsWith('/golf/2123'))return JSON.stringify([{id:'2123',streamNo:1,source:'golf',
+    if(url.endsWith('/sp%3Agolf/2123'))return JSON.stringify([{id:'2123',streamNo:1,source:'streamed',
       embedUrl:'https://embed.st/embed/golf/2123/1'}]);
     return '[]';
   });
@@ -57,17 +57,17 @@ test('Streamed listing matches one game and resolves a durable player reference'
 
 test('a captured catalog travels through matching, detail, candidate, and source inventory',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'broad-source-pipeline-'));
-  const body=fixture('streamed.json');
-  const observation=parseListings(source('streamed'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
+  const body=fixture('livesportpro.json');
+  const observation=parseListings(source('livesportpro'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
   const event=JSON.parse(body).find((row:{id:string})=>observation.url.endsWith(row.id));
   const game:Game={id:'401892458',league:'nhl',name:observation.title,date:new Date(observation.kickoff!).toISOString(),
     away:team('Buffalo Sabres'),home:team('Dallas Stars'),status:'pre',lifecycle:'scheduled',detail:'',redzone:false};
   const coordinator=createFootballCoordinator(join(directory,'state.sqlite'),{
-    now:()=>at,schedules:[{id:'nhl',league:'nhl',path:'',group:null}],sources:[source('streamed')],
+    now:()=>at,schedules:[{id:'nhl',league:'nhl',path:'',group:null}],sources:[source('livesportpro')],
     readSchedule:async schedule=>({league:schedule.league,games:[game],at}),
-    readHtml:async url=>url===source('streamed').url?body:JSON.stringify(event),
+    readHtml:async url=>url===source('livesportpro').url?body:JSON.stringify(event),
     resolvePlayers:(gameId,row,detail,signal)=>resolvePlayers(gameId,row,detail,signal,async url=>
-      url.endsWith('/golf/2123')?JSON.stringify([{id:'2123',streamNo:1,source:'golf',
+      url.endsWith('/sp%3Agolf/2123')?JSON.stringify([{id:'2123',streamNo:1,source:'streamed',
         embedUrl:'https://embed.st/embed/golf/2123/1'}]):'[]'),
     probeCandidate:async()=>({kind:'unavailable',reason:'no-feed'}),
   });
@@ -79,18 +79,18 @@ test('a captured catalog travels through matching, detail, candidate, and source
     if(reply.kind==='sources'){
       const row=reply.snapshot.games.find(item=>item.gameId===game.id)!;
       assert.ok(row);
-      assert.equal(row.sourceLinks.some(link=>link.sourceId==='streamed'&&link.evidence.kind==='collected'),true);
-      assert.equal(row.candidates.some(candidate=>candidate.label.startsWith('Streamed · golf')),true);
+      assert.equal(row.sourceLinks.some(link=>link.sourceId==='livesportpro'&&link.evidence.kind==='collected'),true);
+      assert.equal(row.candidates.some(candidate=>candidate.label.startsWith('LiveSportPro · sp:golf')),true);
     }
   }finally{await coordinator.stop();rmSync(directory,{recursive:true,force:true});}
 });
 
 test('catalog playback rejects reassigned event before requesting a stream',async()=>{
-  const body=fixture('streamed.json');
-  const observation=parseListings(source('streamed'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
+  const body=fixture('livesportpro.json');
+  const observation=parseListings(source('livesportpro'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
   const event=JSON.parse(body).find((row:{id:string})=>observation.url.endsWith(row.id));
   const players=await resolvePlayers('401892458',observation,JSON.stringify(event),new AbortController().signal,async url=>
-    url.endsWith('/golf/2123')?JSON.stringify([{id:'2123',streamNo:1,source:'golf',embedUrl:'https://embed.st/embed/golf/2123/1'}]):'[]');
+    url.endsWith('/sp%3Agolf/2123')?JSON.stringify([{id:'2123',streamNo:1,source:'streamed',embedUrl:'https://embed.st/embed/golf/2123/1'}]):'[]');
   const locator=players[0].locator;
   assert.equal(locator.provider,'catalog-stream');
   if(locator.provider!=='catalog-stream')return;
@@ -156,8 +156,8 @@ test('concurrent catalog candidates share one fresh read and cancel independentl
 });
 
 test('a canceled or failed shared catalog read is discarded before the next open',async()=>{
-  const body=fixture('streamed.json');
-  const observation=parseListings(source('streamed'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
+  const body=fixture('livesportpro.json');
+  const observation=parseListings(source('livesportpro'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
   const event=JSON.parse(body).find((row:{id:string})=>observation.url.endsWith(row.id));
   event.sources=[{source:'golf',id:'2123'}];
   const players=await resolvePlayers('401892458',observation,JSON.stringify(event),new AbortController().signal,async()=>
@@ -257,17 +257,13 @@ test('CricHD detail admits only published same-event Watch links',async()=>{
 });
 
 test('empty player reasons distinguish changed events, rejected links, and unpublished details',()=>{
-  const body=fixture('streamed.json');
-  const observation=parseListings(source('streamed'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
+  const body=fixture('livesportpro.json');
+  const observation=parseListings(source('livesportpro'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
   const event=JSON.parse(body).find((row:{id:string})=>observation.url.endsWith(row.id));
   assert.equal(missingPlayerReason(observation,JSON.stringify({...event,title:'Other Event',sources:[]})),'conflicting-game');
   assert.equal(missingPlayerReason(observation,JSON.stringify({...event,sources:[]})),'not-yet-published');
   assert.equal(missingPlayerReason(observation,JSON.stringify(event)),'unsupported-player');
   assert.equal(missingPlayerReason(observation,'{'),'parser-changed');
-  const lspBody=fixture('livesportpro.json');
-  const lsp=parseListings(source('livesportpro'),lspBody,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
-  const lspEvent=JSON.parse(lspBody).find((row:{id:string})=>lsp.url.endsWith(row.id));
-  assert.equal(missingPlayerReason(lsp,JSON.stringify({...lspEvent,title:'Other Event'})),'conflicting-game');
   const listing=parseListings(source('crichd'),fixture('crichd-home.html'),at);
   const race=listing.observations.find(row=>row.url==='https://crichd.pk/event/motogp-indonesia-grand-prix')!;
   const detail=fixture('crichd-motogp-page.html');
@@ -332,7 +328,7 @@ test('source-specific URL pairs reject encoded and unrelated targets',()=>{
 
 test('selected catalog details use the validated snapshot and honor cancellation',async()=>{
   const collector=createFixtureCollector();
-  for(const [id,name] of [['streamed','streamed.json'],['livesportpro','livesportpro.json'],
+  for(const [id,name] of [['livesportpro','livesportpro.json'],
     ['sportsbite','sportsbite.json']] as const){
     const body=fixture(name);
     const listing=collector.parseListings(source(id),body,at);
@@ -343,25 +339,27 @@ test('selected catalog details use the validated snapshot and honor cancellation
   assert.deepEqual(collector.fixtureRequests(),[]);
   const aborted=new AbortController();
   aborted.abort();
-  await assert.rejects(collector.readHtml('https://streamed.st/api/matches/all',aborted.signal));
+  await assert.rejects(collector.readHtml('https://api.kultsport.com/api/matches/all',aborted.signal));
   assert.deepEqual(collector.fixtureRequests(),[]);
 });
 
-test('a failed stream reference aborts and settles its siblings before returning',async()=>{
+test('caller cancellation settles pending siblings after a stream reference fails',async()=>{
   const collector=createFixtureCollector();
-  const body=fixture('streamed.json');
-  const observation=collector.parseListings(source('streamed'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
+  const body=fixture('livesportpro.json');
+  const observation=collector.parseListings(source('livesportpro'),body,at).observations.find(row=>row.title==='Buffalo Sabres vs Dallas Stars')!;
   const event=JSON.parse(body).find((row:{id:string})=>observation.url.endsWith(row.id));
   event.sources=[1,2,3,4].map(id=>({source:'golf',id:String(id)}));
+  const controller=new AbortController(),failure=new Error('caller canceled discovery');
   let calls=0,settled=0,aborted=0;
-  await assert.rejects(collector.resolvePlayers('401892458',observation,JSON.stringify(event),new AbortController().signal,
+  await assert.rejects(collector.resolvePlayers('401892458',observation,JSON.stringify(event),controller.signal,
     async(_url,signal)=>{
       calls++;
       if(calls===1){settled++;throw new Error('stream read failed');}
       return new Promise<string>((_resolve,reject)=>{
         signal.addEventListener('abort',()=>{aborted++;settled++;reject(signal.reason);},{once:true});
+        if(calls===4)setImmediate(()=>controller.abort(failure));
       });
-    }),/stream read failed/);
+    }),error=>error===failure);
   assert.equal(calls,4);
   assert.equal(aborted,3);
   assert.equal(settled,4);
@@ -425,7 +423,7 @@ test('SportsFeed24 malformed categories retain other complete categories',async(
 
 test('a CricHD redirect cannot cross into another allowed source host',async()=>{
   const collector=createFixtureCollector();
-  collector.enqueueFixture({url:'https://crichd.pk/',status:301,headers:{location:'https://streamed.st/api/matches/all'}});
-  await assert.rejects(collector.readHtml('https://crichd.pk/',new AbortController().signal),/unsupported-discovery-address/);
+  collector.enqueueFixture({url:'https://crichd.pk/',status:301,headers:{location:'https://api.kultsport.com/api/matches/all'}});
+  await assert.rejects(collector.readHtml('https://crichd.pk/',new AbortController().signal),/source-moved/);
   assert.deepEqual(collector.fixtureRequests().map(request=>request.url),['https://crichd.pk/']);
 });

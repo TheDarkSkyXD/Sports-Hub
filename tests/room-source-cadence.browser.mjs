@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { SourcesSnapshotSchema } from '../lib/football/shared.ts';
+import { FeedHealthSchema, SourcesSnapshotSchema } from '../lib/football/shared.ts';
 import { roomSources } from '../lib/football/domain/source-inventory.ts';
 
 const now = Date.now();
@@ -27,21 +27,55 @@ const pending = gameId => ({
   id: `pending-${gameId}`, gameId, label: 'Pending', sourceIds: [], observedAt: now,
   availability: { kind: 'checking', progress: { kind: 'queued', since: now } },
 });
+const health = {
+  availableAndQueued: FeedHealthSchema.parse({
+    counts: { available: 1, waiting: 0, queued: 1, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+    status: { kind: 'available', count: 1 }, nextRetryAt: null,
+  }),
+  queued: FeedHealthSchema.parse({
+    counts: { available: 0, waiting: 0, queued: 1, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+    status: { kind: 'queued', count: 1 }, nextRetryAt: null,
+  }),
+  waiting: FeedHealthSchema.parse({
+    counts: { available: 0, waiting: 1, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+    status: { kind: 'waiting', count: 1 }, nextRetryAt: null,
+  }),
+  active: FeedHealthSchema.parse({
+    counts: { available: 0, waiting: 0, queued: 0, active: 1, deferred: 0, scheduled: 0, unavailable: 0 },
+    status: { kind: 'active', count: 1 }, nextRetryAt: null,
+  }),
+  unavailable: FeedHealthSchema.parse({
+    counts: { available: 0, waiting: 0, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 1 },
+    status: { kind: 'unavailable', checkedAt: now, retryAt: now + 300_000 }, nextRetryAt: now + 300_000,
+  }),
+  deferred: FeedHealthSchema.parse({
+    counts: { available: 0, waiting: 0, queued: 0, active: 0, deferred: 1, scheduled: 0, unavailable: 0 },
+    status: { kind: 'deferred', count: 1 }, nextRetryAt: now + 300_000,
+  }),
+  empty: FeedHealthSchema.parse({
+    counts: { available: 0, waiting: 0, queued: 0, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+    status: { kind: 'no-current-feed' }, nextRetryAt: null,
+  }),
+};
 const sources = {
   at: now, revision: 1, windowStartAt: now - 60_000, lastDiscoveryAt: null,
   browserCollectorsAvailable: false, scheduleScopes: [{ league: 'nfl', read: { kind: 'complete', checkedAt: now } }],
+  overview: ['all', 'nfl'].map(scope => ({ scope, gameCount: 3, unclassifiedGameCount: 0,
+    health: { counts: { available: 1, waiting: 0, queued: 3, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+      status: { kind: 'available', count: 1 }, nextRetryAt: null }, scheduleComplete: true })),
   sportsurgeV2: { current: null, lastComplete: null, previous: null },
   streameast: { current: null, lastComplete: null, previous: null }, sources: [],
   games: [
     { gameId: '1', name: 'Fixture 1', sourceCount: 0, uniqueFeedCount: 0, league: 'nfl', date: new Date(now).toISOString(),
       feeds: { kind: 'feeds', discovered: 1, mediaVerified: 1, decoded: 0, checking: 1 }, freeChoiceCount: 1, workingChoiceCount: 1,
-      sharedRoutes: [], candidates: [playable, pending('1')], sourceLinks: [] },
+      sharedRoutes: [], candidates: [playable, pending('1')], sourceLinks: [], sources: [],
+      health: health.availableAndQueued, watchable: true },
     { gameId: '2', name: 'Fixture 2', sourceCount: 0, uniqueFeedCount: 0, league: 'nfl', date: new Date(now).toISOString(),
       feeds: { kind: 'feeds', discovered: 0, mediaVerified: 0, decoded: 0, checking: 1 }, freeChoiceCount: 0, workingChoiceCount: 0,
-      sharedRoutes: [], candidates: [pending('2')], sourceLinks: [] },
+      sharedRoutes: [], candidates: [pending('2')], sourceLinks: [], sources: [], health: health.queued, watchable: false },
     { gameId: '3', name: 'Fixture 3', sourceCount: 0, uniqueFeedCount: 0, league: 'nfl', date: new Date(now).toISOString(),
       feeds: { kind: 'feeds', discovered: 0, mediaVerified: 0, decoded: 0, checking: 1 }, freeChoiceCount: 0, workingChoiceCount: 0,
-      sharedRoutes: [], candidates: [pending('3')], sourceLinks: [] },
+      sharedRoutes: [], candidates: [pending('3')], sourceLinks: [], sources: [], health: health.queued, watchable: false },
   ],
 };
 
@@ -87,12 +121,15 @@ try {
   await advance(3000);
   assert.equal(await page.evaluate(() => window.sourceReads.length), countBeforeSelection + 2);
   sources.games[2].candidates[0].availability = { kind: 'unknown' };
+  sources.games[2].health = health.waiting;
   await advance(3000);
   assert.equal(await page.evaluate(() => window.sourceReads.length), countBeforeSelection + 3);
   sources.games[2].candidates[0].availability = { kind: 'checking', progress: { kind: 'active', since: now } };
+  sources.games[2].health = health.active;
   await advance(3000);
   assert.equal(await page.evaluate(() => window.sourceReads.length), countBeforeSelection + 4);
   sources.games[2].candidates[0].availability = { kind: 'unavailable', checkedAt: now, retryAt: now + 300_000, reason: 'no-feed' };
+  sources.games[2].health = health.unavailable;
   await advance(3000);
   const countAfterFailure = await page.evaluate(() => window.sourceReads.length);
   assert.equal(countAfterFailure, countBeforeSelection + 5);
@@ -101,6 +138,7 @@ try {
   await advance(27_000);
   assert.equal(await page.evaluate(() => window.sourceReads.length), countAfterFailure + 1);
   sources.games[2].candidates[0].availability = { kind: 'checking', progress: { kind: 'deferred', since: now, retryAt: now + 300_000 } };
+  sources.games[2].health = health.deferred;
   await advance(30_000);
   const countAfterDeferred = await page.evaluate(() => window.sourceReads.length);
   assert.equal(countAfterDeferred, countAfterFailure + 2);
@@ -113,9 +151,12 @@ try {
   await advance(3000);
   assert.equal(await page.evaluate(() => window.sourceReads.length), countAfterMissingRow);
   selectedRow.candidates = [];
+  selectedRow.health = health.empty;
+  selectedRow.watchable = false;
   selectedRow.feeds = { kind: 'incomplete', reason: 'schedule' };
   selectedRow.sourceLinks = [{ sourceId: 'sportsurge', title: 'Fixture 3 listing', url: 'https://example.invalid/game/3',
-    observedAt: now, freshness: 'fresh', evidence: { kind: 'pending' } }];
+    observedAt: now, freshness: 'fresh', evidence: { kind: 'pending' }, health: health.empty,
+    classification: { kind: 'league', league: 'nfl' } }];
   sources.scheduleScopes = [{ league: 'nfl', read: { kind: 'incomplete', reason: 'stale', checkedAt: now } }];
   sources.games.push(selectedRow);
   await advance(27_000);
@@ -136,6 +177,8 @@ try {
   Object.assign(finalBoard.games[2], { lifecycle: 'final', status: 'post', detail: 'Final', graceEndsAt: now + 600_000 });
   const finalSources = structuredClone(sources);
   finalSources.games[2].candidates = [{ ...pending('3'), availability: { kind: 'unknown' } }];
+  finalSources.games[2].health = health.waiting;
+  finalSources.games[2].watchable = false;
   finalSources.games[2].feeds = { kind: 'feeds', discovered: 0, mediaVerified: 0, decoded: 0, checking: 1 };
   finalSources.games[2].sourceLinks = [];
   const finalPage = await browser.newPage();

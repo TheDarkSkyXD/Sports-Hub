@@ -19,7 +19,7 @@ const live:Game = {id:'ncaaf-99991',league:'ncaaf',name:'Cedar Otters at Bay Lan
 const final:Game = {...live,status:'post',lifecycle:'final',detail:'Final',finalObservedAt:kickoff,
   graceEndsAt:kickoff+5*60_000};
 const observation:Observation = {id:'vipbox-cfb:game',sourceId:'vipbox-cfb',
-  url:'https://vipbox.fm/cfb/game',title:'Cedar Otters vs Bay Lanterns',teams:['Cedar Otters','Bay Lanterns'],
+  url:'https://vipbox.ga/cfb/game',title:'Cedar Otters vs Bay Lanterns',teams:['Cedar Otters','Bay Lanterns'],
   league:'ncaaf',kickoff,rawTime:new Date(kickoff).toISOString(),observedAt:kickoff,parserVersion:2};
 
 async function until(check:()=>boolean|Promise<boolean>,message:string):Promise<void> {
@@ -50,7 +50,7 @@ test('a late generic player survives a live listing that loses its kickoff',asyn
   assert.deepEqual(compatiblePlayers(live.id,observation,publishedPage).map(player=>player.id),['gooz-123']);
   const coordinator=createFootballCoordinator(path,{
     now:()=>now,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-    sources:[{id:'vipbox-cfb',url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+    sources:[{id:'vipbox-cfb',url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
     readSchedule:async()=>({games:[live],league:'ncaaf',at:now}),
     readSeasonMembership:async()=>({season:2026,at:now,teams:{}}),
     readHtml:async url=>url===observation.url && published?publishedPage:'<main>fixture</main>',
@@ -90,15 +90,15 @@ test('lost-time lineage rejects stale listings, changed identity, and a conflict
     let changed=false;
     const coordinator=createFootballCoordinator(path,{
       now:()=>now,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-      sources:[{id:'vipbox-cfb',url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+      sources:[{id:'vipbox-cfb',url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
       readSchedule:async()=>({games:[live],league:'ncaaf',at:now}),
       readSeasonMembership:async()=>({season:2026,at:now,teams:{}}),
-      readHtml:async url=>url==='https://vipbox.fm/ncaaf-schedule'?'<main>fixture</main>':
+      readHtml:async url=>url==='https://vipbox.ga/ncaaf-schedule'?'<main>fixture</main>':
         changed?`<time datetime="${new Date(kickoff+24*3600_000).toISOString()}"></time><iframe src="https://gooz.aapmains.net/new-stream-embed/123"></iframe>`:'<main>fixture</main>',
       parseListings:()=>({outcome:'parsed',observations:[changed?{...observation,kickoff:null,rawTime:'',
         observedAt:scenario==='stale'?kickoff:now,
         teams:scenario==='changed-teams'?['Other Otters','Bay Lanterns'] as [string,string]:observation.teams,
-        url:scenario==='changed-url'?'https://vipbox.fm/cfb/other':observation.url}:{...observation,observedAt:now}]}),
+        url:scenario==='changed-url'?'https://vipbox.ga/cfb/other':observation.url}:{...observation,observedAt:now}]}),
       enrichObservation,
       compatiblePlayers,
       probeCandidate:async()=>({kind:'playable',proof:{kind:'advancing-video',version:1,startupMs:3000,observedMs:3000,mediaAdvanceMs:3000,presentedFrames:4}}),
@@ -151,11 +151,11 @@ test('a known finished listing cannot lose its cleanup identity on an undated re
       home:{...home,id:'espn:ncaaf:99993',name:'Elsewhere',short:'Elsewhere',abbreviation:'ELS'},
       away:{...away,id:'espn:ncaaf:99994',name:'Other',short:'Other',abbreviation:'OTH'}};
     const refreshed:Observation={...observation,kickoff:scenario==='conflicting-date'?kickoff+7*24*3600_000:null,
-      url:scenario==='changed-url'?'https://vipbox.fm/cfb/different-event':observation.url,
+      url:scenario==='changed-url'?'https://vipbox.ga/cfb/different-event':observation.url,
       teams:scenario==='changed-teams'?['Other','Elsewhere']:observation.teams};
     const coordinator=createFootballCoordinator(path,{
       now:()=>now,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-      sources:[{id:observation.sourceId,url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+      sources:[{id:observation.sourceId,url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
       readSchedule:async()=>({games:[finished?{...final,finalObservedAt:now,graceEndsAt:now+5*60_000}:live,other,
         ...(finished&&scenario==='ambiguous-rematch'?[{...live,id:'ncaaf-99995',status:'pre' as const,lifecycle:'scheduled' as const,
           date:new Date(kickoff+7*24*3600_000).toISOString()}]:[])],league:'ncaaf',at:now}),
@@ -214,7 +214,7 @@ test('a held detail response cannot recreate a feed after the matched game becom
   let detailStarted=false;
   const coordinator=createFootballCoordinator(path,{
     now:()=>now,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-    sources:[{id:observation.sourceId,url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+    sources:[{id:observation.sourceId,url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
     readSchedule:async()=>({games:[scheduled],league:'ncaaf',at:now}),
     readSeasonMembership:async()=>({season:2026,at:now,teams:{}}),
     readHtml:async url=>{if(url===observation.url){detailStarted=true;await held;return '<iframe src="https://gooz.aapmains.net/new-stream-embed/123"></iframe>';}
@@ -258,7 +258,7 @@ test('a final current result owns a detail that completes before optional histor
   const historyHeld=new Promise<void>(resolve=>{releaseHistory=resolve;});
   const coordinator=createFootballCoordinator(path,{
     now:()=>now,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-    sources:[{id:observation.sourceId,url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+    sources:[{id:observation.sourceId,url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
     readSchedule:async (_source,_at,_signal,onCurrent)=>{
       if(++reads===1)return {games:[live],league:'ncaaf' as const,at:now};
       onCurrent?.({games:[final],league:'ncaaf',at:now,history:{kind:'loading',day:'20261002'}});
@@ -304,7 +304,7 @@ test('a playable probe completing after a final current result cannot persist it
   const historyHeld=new Promise<void>(resolve=>{releaseHistory=resolve;});
   const coordinator=createFootballCoordinator(path,{
     now:()=>now,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-    sources:[{id:observation.sourceId,url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+    sources:[{id:observation.sourceId,url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
     readSchedule:async (_source,_at,_signal,onCurrent)=>{
       if(++reads===1)return {games:[live],league:'ncaaf' as const,at:now};
       onCurrent?.({games:[final],league:'ncaaf',at:now,history:{kind:'loading',day:'20261002'}});
@@ -347,7 +347,7 @@ test('a late probe cannot store proof while a date-only schedule move excludes i
   const historyHeld=new Promise<void>(resolve=>{releaseHistory=resolve;});
   const coordinator=createFootballCoordinator(path,{
     now:()=>kickoff,schedules:[{id:'fcs',league:'ncaaf',path:'fixture',group:'81'}],
-    sources:[{id:observation.sourceId,url:'https://vipbox.fm/ncaaf-schedule',family:'vipbox'}],
+    sources:[{id:observation.sourceId,url:'https://vipbox.ga/ncaaf-schedule',family:'vipbox'}],
     readSchedule:async (_source,_at,_signal,onCurrent)=>{
       if(++reads===1)return {games:[scheduled],league:'ncaaf' as const,at:kickoff};
       if(reads===2){

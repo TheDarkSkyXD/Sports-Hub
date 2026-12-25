@@ -27,7 +27,7 @@ async function verifyPlayer(root, fixture) {
   hostSession.protocol.handle('http', () => new Response('<!doctype html><title>Native player verification</title><button>Player controls</button>', { headers: { 'content-type': 'text/html' } }));
   const host = new BrowserWindow({ show: false, width: 900, height: 650,
     webPreferences: { session: hostSession, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
-  const views = [], sessions = [], requests = [], states = [], downloads = [];
+  const views = [], loadingContents = [], sessions = [], requests = [], states = [], downloads = [];
   let valid = true;
   let generation = 2;
   const send = host.webContents.send.bind(host.webContents);
@@ -65,7 +65,7 @@ async function verifyPlayer(root, fixture) {
       own.protocol.handle('https', fixtureResponse); sessions.push(own);
       return own;
     },
-    createView(preferences) { const view = new WebContentsView({ webPreferences: preferences }); views.push(view); return view; },
+    createView(preferences) { const view = new WebContentsView({ webPreferences: preferences }); if(preferences.session===hostSession)loadingContents.push(view.webContents);else views.push(view); return view; },
   });
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let timer;
@@ -122,7 +122,12 @@ async function verifyPlayer(root, fixture) {
       window.__fixturePlayAttempts=()=>attempts;
       video.play=()=>++attempts===1?Promise.reject(new DOMException('Fixture play interrupted','AbortError')):play();
     })()`);
-    await factory.update(event, { capability, playing: true }); await wait(2200);
+    const resumeRequested=Date.now();
+    await factory.update(event, { capability, playing: true });
+    let resumedSample=await sample();
+    while(resumedSample.paused&&Date.now()-resumeRequested<1000){await wait(50);resumedSample=await sample();}
+    const resumeMs=Date.now()-resumeRequested;
+    await wait(2200);
     const resumed = await sample();
     const playAttempts=await frame.executeJavaScript('window.__fixturePlayAttempts()');
     await factory.update(event, { capability, visible: false });
@@ -182,9 +187,9 @@ async function verifyPlayer(root, fixture) {
       failures:states.filter(state=>state.capability===next&&state.kind==='failed').map(state=>({kind:state.kind,reason:state.reason})),
       closed:nextContents.isDestroyed(),viewAllocations:views.length};
     factory.revoke(next);
-    return { dormant, untrustedRejected, before, interaction, interrupted, recovered, paused, stillPaused, resumed, playAttempts, hidden, restored, clipped, hostSize: size,
+    return { dormant, untrustedRejected, before, interaction, interrupted, recovered, paused, stillPaused, resumed, resumeMs, playAttempts, hidden, restored, clipped, hostSize: size,
       popup, navigation, otherHidden, permission, downloads, closed, staleRejected,
-      storageBefore, storageAfter, pool,freeze,
+      storageBefore, storageAfter, pool,freeze,loading:{allocations:loadingContents.length,closed:loadingContents.every(contents=>contents.isDestroyed())},
       states: states.map(state => ({ kind: state.kind, ...(state.proof ? { proof: state.proof } : {}),
         ...(state.reason ? { reason: state.reason } : {}) })), requests };
   } catch (error) {
@@ -232,6 +237,7 @@ try {
   assert.ok(Math.abs(result.stillPaused.time-result.paused.time)<0.1);
   assert.equal(result.paused.paused, true); assert.equal(result.resumed.paused, false);
   assert.equal(result.playAttempts,2,'An interrupted native play must retry without another layout command');
+  assert.ok(result.resumeMs<=1000,'Interrupted native playback must resume within one second');
   assert.ok(result.resumed.time - result.paused.time >= 1.8 && result.resumed.frames > result.paused.frames);
   assert.equal(result.resumed.volume, 0.4);
   assert.deepEqual(result.hidden, { visible: false, muted: true }); assert.deepEqual(result.restored, { visible: true, muted: false });
@@ -245,6 +251,7 @@ try {
   assert.equal(result.storageBefore.local, 'fixture'); assert.equal(result.storageBefore.workers, 1);
   assert.deepEqual(result.storageAfter, { cookie: '', local: null, workers: 0, cookieJar: [] });
   assert.deepEqual(result.pool, { sessionAllocations: 1, viewAllocations: 2 });
+  assert.deepEqual(result.loading,{allocations:2,closed:true});
   assert.equal(result.freeze.proved,true);
   assert.equal(result.freeze.frozen.paused,false,'The freeze fixture must retain playing intent');
   assert.equal(result.freeze.frozen.rate,0);

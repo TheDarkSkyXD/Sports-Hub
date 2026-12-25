@@ -95,6 +95,44 @@ test('capture without replayable HLS retains only the uniquely selected known pl
   assert.equal(result.kind,'incomplete');assert.equal(result.url,undefined);
 });
 
+test('capture hands off the innermost loadable player document when the video frame only serves embedded',async()=>{
+  const channel='https://embedcenter.st/embed/ch3.php',hls='https://embedcenter.st/embed/hls_co.php?stream=b0h5fNwDKH';
+  const root={url:'https://ihdstreams.top/embed/nhl/ch3.php',isDestroyed:()=>false,framesInSubtree:[] as unknown[],
+    executeJavaScript:async()=>({kind:'frame',url:channel})};
+  const outer={url:channel,parent:root,isDestroyed:()=>false,executeJavaScript:async()=>({kind:'frame',url:hls})};
+  const inner={url:hls,parent:outer,isDestroyed:()=>false,executeJavaScript:async()=>({kind:'media',sources:[]})};
+  root.framesInSubtree=[root,outer,inner];
+  const harness=createObserverHarness(root),operation=harness.observer.observe(root.url,'probe');
+  assert.ok(operation);harness.deadline();
+  const result=await operation.promise;
+  assert.deepEqual(result.player,{url:channel,referer:root.url});
+  assert.equal(result.kind,'incomplete');
+});
+
+test('capture follows a selected player frame that moved within its own origin',async()=>{
+  const {selectedFrameUrl}=createRequire(import.meta.url)('../desktop/player-document.cjs');
+  for (const value of ['https://user@player.example/live', 'http://player.example/live', 'https://localhost/stream']) {
+    assert.equal(selectedFrameUrl(value,value), false);
+  }
+  const clappr = 'https://embed.st/embed/ingest/Game99/2/#player=clappr&autoplay=true';
+  assert.equal(selectedFrameUrl(clappr,clappr),true);
+  assert.equal(selectedFrameUrl('https://ehgembxe.cfd/trefoxy/abc-usa','https://ehgembxe.cfd/trefoxy/pl/token'),true);
+  assert.equal(selectedFrameUrl('https://ehgembxe.cfd/trefoxy/abc-usa','https://ad.example/trefoxy/pl/token'),false);
+  assert.equal(selectedFrameUrl('https://ehgembxe.cfd/trefoxy/abc-usa','https://ehgembxe.cfd/trefoxy/abc-usa'),true);
+  const server='https://foxiy.st/event/m-texas-longhorns-vs-lsu-tigers-1115/main/1';
+  const root={url:server,isDestroyed:()=>false,framesInSubtree:[] as unknown[],
+    executeJavaScript:async()=>({kind:'frame',url:'https://trendy48.site/embed/abc-usa'})};
+  const relay={url:'https://trendy48.site/embed/abc-usa',parent:root,isDestroyed:()=>false,
+    executeJavaScript:async()=>({kind:'frame',url:'https://ehgembxe.cfd/trefoxy/abc-usa'})};
+  const player={url:'https://ehgembxe.cfd/trefoxy/pl/token',parent:relay,isDestroyed:()=>false,
+    executeJavaScript:async()=>({kind:'media',sources:[]})};
+  root.framesInSubtree=[root,relay,player];
+  const harness=createObserverHarness(root),operation=harness.observer.observe(server,'probe');
+  assert.ok(operation);harness.deadline();
+  const result=await operation.promise;
+  assert.deepEqual(result.player,{url:server,referer:server});
+});
+
 test('a hung selected-player script cannot hold capture capacity beyond its bounded final inspection',async()=>{
   const root={url:'https://embed.st/embed/basketball/game/1',isDestroyed:()=>false,framesInSubtree:[] as unknown[],
     executeJavaScript:()=>new Promise(()=>{})};
@@ -328,7 +366,7 @@ test('a verified offline selected player is a completed no-feed observation', as
     } : false),
   };
   const harness = createObserverHarness({framesInSubtree:[player]});
-  const operation = harness.observer.observe('https://vipbox.fm/live/nfl/test-game-1','probe');
+  const operation = harness.observer.observe('https://vipbox.ga/live/nfl/test-game-1','probe');
   assert.ok(operation);
   operation.start();
   harness.tick();
@@ -362,7 +400,7 @@ test('a selected player network error keeps the observation incomplete', async (
     } : false),
   };
   const harness = createObserverHarness({framesInSubtree:[player]});
-  const operation = harness.observer.observe('https://vipbox.fm/live/nfl/test-game-1','probe');
+  const operation = harness.observer.observe('https://vipbox.ga/live/nfl/test-game-1','probe');
   assert.ok(operation);
   operation.start();
   harness.tick();
@@ -436,7 +474,7 @@ function playerDocument(source:string,kind:'video'|'iframe'='video',width=640){
     getAttribute:(name:string)=>name==='src'?source:null,
     querySelectorAll:()=>[],contains:(other:unknown)=>other===element};
   return {element,page:{baseURI:'https://player.example/watch',querySelectorAll:(selector:string)=>
-    selector==='#player, .player, .jwplayer, .video-js'?[]:selector==='video, iframe'||selector===kind?[element]:[]},
+    selector==='#player, .player, .jwplayer, .video-js, [data-player]:not(script)'?[]:selector==='video, iframe'||selector===kind?[element]:[]},
     style:(node:LayoutNode)=>node.style};
 }
 function scriptedPlayer(source:string){
@@ -449,6 +487,20 @@ function emitMedia(harness:ReturnType<typeof createObserverHarness>,id:number,ur
   harness.sendHeaders({id,url,frame,requestHeaders:{referer:'https://player.example/watch','user-agent':'Observer test'},initiatorOrigin:'https://player.example'});
   harness.receiveHeaders({id,url,statusCode:200,responseHeaders:{'content-type':['application/vnd.apple.mpegurl']}});
 }
+
+test('an unknown blob player keeps its full capture allowance and reports its unsupported inspection at the deadline',async()=>{
+  const player=scriptedPlayer('blob:https://player.example/video');
+  const harness=createObserverHarness({framesInSubtree:[player]});
+  const operation=harness.observer.observe(player.url,'probe');assert.ok(operation);operation.start();
+  let finished=false;void operation.promise.then(()=>{finished=true;});
+  try{
+    emitMedia(harness,1,'https://media.example/game.m3u8',player);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(finished,false,'SDK initialization must retain the existing capture allowance');
+    harness.deadline();
+    assert.deepEqual(await operation.promise,{kind:'incomplete',phase:'ownership',reason:'unrecognized-player',retryAfterMs:30000});
+  }finally{operation.cancel();}
+});
 
 test('a visible selected video cannot claim unrelated same-frame HLS',async()=>{
   const media='https://cdn.example/game.m3u8',player=scriptedPlayer(media);
@@ -681,4 +733,24 @@ test('a DASH engine may claim its manifest only for its selected media element',
   assert.deepEqual(evidence().sources,['https://media.example/owned.mpd']);
   player.getMediaElement=()=>({...dom.element});
   assert.deepEqual(evidence().sources,[]);
+});
+
+test('a lexical Clappr player owns its selected blob video despite a named DOM window property',()=>{
+  const dom=playerDocument('blob:https://embedcenter.st/video');
+  const inspect=observerRequire('./sportsurge-observer.cjs').selectedPlayerEvidence;
+  const selected={core:{activePlayback:{el:dom.element}},options:{source:'https://media.example/owned.m3u8'}};
+  const context={document:dom.page,getComputedStyle:dom.style,window:{player:{tagName:'DIV'}},selected,URL};
+  const evidence=JSON.parse(JSON.stringify(runInNewContext(`let player=selected;(${inspect.toString()})()`,context)));
+  assert.deepEqual(evidence.sources,['https://media.example/owned.m3u8']);
+  selected.core.activePlayback.el={...dom.element,contains:()=>false};
+  const rejected=JSON.parse(JSON.stringify(runInNewContext(`let player=selected;(${inspect.toString()})()`,{...context})));
+  assert.deepEqual(rejected.sources,[]);
+});
+
+test('an uninitialized provider player binding does not interrupt existing owned HLS evidence',()=>{
+  const dom=playerDocument('blob:https://player.example/video');
+  const inspect=observerRequire('./sportsurge-observer.cjs').selectedPlayerEvidence;
+  const evidence=JSON.parse(JSON.stringify(runInNewContext(`const result=(${inspect.toString()})();let player=null;result`,
+    {document:dom.page,getComputedStyle:dom.style,window:{hls:{media:dom.element,url:'https://media.example/owned.m3u8'}},URL})));
+  assert.deepEqual(evidence.sources,['https://media.example/owned.m3u8']);
 });

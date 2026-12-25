@@ -121,17 +121,7 @@ function createStreameastCollector({origin,controlToken,resolveAddress=pinnedAdd
         try {
           const state=await beforeDeadline(current.webContents.mainFrame.executeJavaScript(`({url:location.href,title:document.title,cards:document.querySelectorAll('.m-card').length,
           empty:!!document.querySelector('#m-schedule-empty.m-empty .m-empty__title') && ${JSON.stringify(CATEGORIES[league]?.emptyTitles || [])}.some(title=>title.toLowerCase()===(document.querySelector('#m-schedule-empty.m-empty .m-empty__title').textContent||'').trim().toLowerCase()),
-          detail:(()=>{if(document.querySelector('.stream-alt-list a.stream-alt-item'))return true;
-            const list=document.querySelector('#se-streams-list.se-streams__list');
-            const rows=[...(list?.querySelectorAll('.se-stream:not(.se-stream--share)')||[])];
-            if(!document.querySelector('.streameast-video-page'))return false;
-            if(document.querySelector('.se-streams--share-only .se-streams__list') &&
-              document.querySelector('.se-board[data-match-id]') &&
-              document.querySelector('.se-countdown__title')?.textContent.trim()==='Stream starting soon' &&
-              !document.querySelector('.se-streams__list a.se-stream__link'))return true;
-            return !!document.querySelector('.se-progate__match')?.textContent.trim() &&
-              rows.length>0 && rows.every(row=>row.classList.contains('is-pro') &&
-                row.querySelector('a.se-stream__link')?.getAttribute('href')?.startsWith(${JSON.stringify(path)}));})()})`),deadline,signal,current);
+          detail:!!document.querySelector('.stream-alt-list a.stream-alt-item, .streameast-video-page .se-progate__match, .streameast-video-page .se-countdown__title')})`),deadline,signal,current);
           challenge=/just a moment|verify you are human|checking your browser/i.test(state.title);
           if (state.url===url && !challenge && (category ? state.cards>0 || state.empty : state.detail)) {
             if (category) {

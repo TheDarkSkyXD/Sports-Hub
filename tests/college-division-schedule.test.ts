@@ -12,7 +12,7 @@ import { detailIdentity } from '../lib/football/domain/source-policy.ts';
 import { createFootballCoordinator } from '../lib/football/runtime/composition.ts';
 import { FootballCoordinator } from '../lib/football/runtime/coordinator.ts';
 import { GameSchema, SeasonMembershipSchema, isMatchupGame } from '../lib/football/shared.ts';
-import { parseScoreboard } from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import type { Game, Observation, SeasonMembership } from '../lib/football/shared.ts';
 
 const fixture = z.object({

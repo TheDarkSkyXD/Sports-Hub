@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseScoreboard} from '../lib/sunday.ts';
+import { parseScoreboard } from '../lib/football/adapters/schedule.ts';
 import {BoardSchema,CandidateLocatorSchema,GameSchema,isMotorsportsLeague,type Observation,type RaceGame} from '../lib/football/shared.ts';
 import {SCHEDULES,createFixtureSchedule} from '../lib/football/adapters/schedule.ts';
 import {enqueueSchedule} from './schedule-fixture.ts';

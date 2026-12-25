@@ -49,11 +49,13 @@ test('every wrestling promotion follows its published window boundaries', async 
 
 test('cached wrestling observations recalculate status at both published boundaries', async () => {
   const fixture=createFixtureSchedule();await enqueueListings(fixture,reader([tna]));
+  let requests=0;
   for (const [now, status] of [[start - 1, 'pre'], [start, 'in'], [end - 1, 'in'], [end, 'unknown']] as const) {
     const result = await fixture.readSchedule(partition('tna'), now, new AbortController().signal);
     assert.equal(result.games[0].status, status);
+    if(requests===0)requests=fixture.fixtureRequests().length;
+    assert.equal(fixture.fixtureRequests().length,requests);
   }
-  assert.equal(fixture.fixtureRequests().length,3);
 });
 
 test('a duplicate start-only source preserves the PPV window and its authoritative start', async () => {

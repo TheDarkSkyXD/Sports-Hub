@@ -178,14 +178,14 @@ test('ready incomplete retries use available slots after every feed has had its 
   }finally{await run.stop();}
 });
 
-test('an incomplete healthy-feed recheck retains its maintenance priority after twenty-five minutes',async()=>{
+test('an incomplete healthy-feed recheck retains its maintenance priority after thirty minutes',async()=>{
   let calls=0;
   const run=fixture([1],async()=>++calls===2?{kind:'deferred',retryAfterMs:60_000}:{kind:'playable',proof});
   try{
-    await run.refresh();run.setClock(1_499_999);await run.refresh();assert.equal(calls,1);
-    run.setClock(1_500_000);await run.refresh();assert.equal(calls,2);
-    run.setClock(1_559_999);await run.refresh();assert.equal(calls,2);
-    run.setClock(1_560_000);await run.refresh();assert.equal(calls,3);
+    await run.refresh();run.setClock(1_799_999);await run.refresh();assert.equal(calls,1);
+    run.setClock(1_800_000);await run.refresh();assert.equal(calls,2);
+    run.setClock(1_859_999);await run.refresh();assert.equal(calls,2);
+    run.setClock(1_860_000);await run.refresh();assert.equal(calls,3);
     const result=await run.coordinator.command({kind:'sources'});assert.equal(result.kind,'sources');
     if(result.kind==='sources')assert.equal(result.snapshot.games[0].workingChoiceCount,1);
   }finally{await run.stop();}

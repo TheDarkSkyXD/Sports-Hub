@@ -3,7 +3,7 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import Hls from 'hls.js';
 import {AlertCircle,LoaderCircle,Play,Radio,RotateCcw} from 'lucide-react';
-import { chooseDefaultLevel, type QualityLevel, type QualityPreference } from '@/lib/playback-quality';
+import { chooseDefaultLevel, chooseVerificationLevel, type QualityLevel, type QualityPreference } from '@/lib/playback-quality';
 import type { Feed } from '@/lib/sunday';
 import type { AdvancingVideo } from '@/lib/playback/advancing-video';
 import { observeVideoEvidence } from '@/lib/playback/video-evidence';
@@ -27,7 +27,7 @@ type Props = {
   onVolumeChange: (volume: number) => void;
   onFocus?:()=>void;
   onFatal?: (feedUrl:string,reason?:MediaFailureReason,phase?:MediaPhase) => void;
-  onDeferred?: (feedUrl:string,reason:MediaDeferralReason,details?:{phase?:MediaPhase;retryAfterMs?:number}) => void;
+  onDeferred?: (feedUrl:string,reason:MediaDeferralReason,details?:{phase?:MediaPhase;retryAfterMs?:number;timings?:MediaTimings}) => void;
   onDecoded?: (feedUrl:string,evidence:AdvancingVideo,timings?:MediaTimings) => void;
   onEnded?: (feedUrl:string) => void;
   onRetry?: (feedUrl:string) => void;
@@ -35,10 +35,11 @@ type Props = {
   startupTimeoutMs?: number;
   noProgressTimeoutMs?: number;
   purpose?: 'viewing'|'verification';
+  confirmRecovery?: boolean;
   format?:'hls'|'dash'|'progressive'|'flv'|'mpegts';
 };
 
-export function GamePlayer({ feed, focused, audible, volume, defaultQuality, playing, onPlayingChange, onAudibleChange, onVolumeChange, onFatal, onDeferred, onDecoded, onEnded, onRetry, errorHint, startupTimeoutMs = 20000, noProgressTimeoutMs, purpose='viewing',format }: Props) {
+export function GamePlayer({ feed, focused, audible, volume, defaultQuality, playing, onPlayingChange, onAudibleChange, onVolumeChange, onFatal, onDeferred, onDecoded, onEnded, onRetry, errorHint, startupTimeoutMs = 20000, noProgressTimeoutMs, purpose='viewing', confirmRecovery=false, format }: Props) {
   const shell = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -105,7 +106,7 @@ export function GamePlayer({ feed, focused, audible, volume, defaultQuality, pla
     const ready = () => { if (active) { hasLoaded = true; setStatus(needsGesture.current ? 'audio-gesture' : 'ready'); syncToLive(); } };
     const loaded = () => { if (!active) return; hasLoaded = true; if (!playingRef.current) setStatus('ready'); syncToLive(); };
     const canRecover = () => playingRef.current && navigator.onLine && (purpose==='verification'||!document.hidden);
-    const evidence = observeVideoEvidence({ video, sourceStartedAt: performance.now(), sampleIntervalMs: purpose === 'verification' ? 0 : 1000,
+    const evidence = observeVideoEvidence({ video, confirmRecovery, sourceStartedAt: performance.now(), sampleIntervalMs: purpose === 'verification' ? 0 : 1000,
       canSample: () => active && !failed && canRecover() && !needsGesture.current,
       onProof: proof => { startupState='proved'; callbacks.current.onDecoded?.(feed.url, proof,{decodeMs:proof.startupMs}); },
     });
@@ -118,7 +119,11 @@ export function GamePlayer({ feed, focused, audible, volume, defaultQuality, pla
       }
       failed = true;
       setStatus('error');
-      callbacks.current.onFatal?.(feed.url,reason,phase);
+      if(reason==='timeout'){
+        controller.abort();evidence.stop();hlsRef.current?.stopLoad();
+        video.pause();video.removeAttribute('src');video.load();
+        callbacks.current.onDeferred?.(feed.url,'timeout',{phase,retryAfterMs:30000});
+      }else callbacks.current.onFatal?.(feed.url,reason,phase);
     };
     playbackFailure.current=reason=>fail(reason,'decode','play-rejection');
     const error = () => fail(video.error?.code===3?'invalid-media':video.error?.code===4?'unsupported':video.error?.code===2?'upstream':'playback');
@@ -183,7 +188,8 @@ export function GamePlayer({ feed, focused, audible, volume, defaultQuality, pla
     manualQualityRef.current = false;
     const applyDefault = () => {
       if (!active || !hls&&!dashRef.current || manualQualityRef.current || qualityLevels.length === 0) return;
-      const index = chooseDefaultLevel({ preference: preferenceRef.current, levels: qualityLevels });
+      const index = purpose === 'verification' ? chooseVerificationLevel(qualityLevels) :
+        chooseDefaultLevel({ preference: preferenceRef.current, levels: qualityLevels });
       if(hls)hls.nextLevel = index;
       else dashRef.current?.chooseQuality(index);
       setQuality(index);
@@ -306,7 +312,7 @@ export function GamePlayer({ feed, focused, audible, volume, defaultQuality, pla
       video.removeEventListener('loadedmetadata', onVideoDimensions); video.removeEventListener('resize', onVideoDimensions);
       video.removeAttribute('src'); video.load();
     };
-  }, [feed.url, retry, startupTimeoutMs, noProgressTimeoutMs, syncToLive, purpose,format]);
+  }, [feed.url, retry, startupTimeoutMs, noProgressTimeoutMs, syncToLive, purpose, confirmRecovery, format]);
 
   useEffect(() => {
     const video = ref.current;

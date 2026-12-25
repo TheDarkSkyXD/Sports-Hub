@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { SourcesSnapshotSchema } from '../lib/football/shared.ts';
+import { FeedHealthSchema, SourcesSnapshotSchema } from '../lib/football/shared.ts';
 import { roomSources } from '../lib/football/domain/source-inventory.ts';
 
 const now = Date.now();
@@ -9,10 +9,16 @@ const productBoard = {
   aliases: {}, finishedGameRetentionMinutes: 120,
   leagues: {}, games: [],
 };
+const queuedHealth = FeedHealthSchema.parse({
+  counts: { available: 0, waiting: 0, queued: 1, active: 0, deferred: 0, scheduled: 0, unavailable: 0 },
+  status: { kind: 'queued', count: 1 }, nextRetryAt: null,
+});
 const sourcesSnapshot = {
   at: now, revision: 1, windowStartAt: now - 60_000, lastDiscoveryAt: null,
   browserCollectorsAvailable: false,
   scheduleScopes: [{ league: 'nfl', read: { kind: 'complete', checkedAt: now } }],
+  overview: ['all', 'nfl'].map(scope => ({ scope, gameCount: 1, unclassifiedGameCount: 0,
+    health: queuedHealth, scheduleComplete: true })),
   sportsurgeV2: { current: null, lastComplete: null, previous: null },
   streameast: { current: null, lastComplete: null, previous: null },
   sources: [],
@@ -20,7 +26,8 @@ const sourcesSnapshot = {
     gameId: '401', name: 'Fixture game', sourceCount: 0, uniqueFeedCount: 0,
     league: 'nfl', date: new Date(now).toISOString(),
     feeds: { kind: 'feeds', discovered: 0, mediaVerified: 0, decoded: 0, checking: 1 },
-    freeChoiceCount: 0, workingChoiceCount: 0, sharedRoutes: [], sourceLinks: [],
+    freeChoiceCount: 0, workingChoiceCount: 0, sharedRoutes: [], sourceLinks: [], sources: [],
+    health: queuedHealth, watchable: false,
     candidates: [{
       id: 'pending', gameId: '401', label: 'Pending check', sourceIds: [], observedAt: now,
       availability: { kind: 'checking', progress: { kind: 'queued', since: now } },

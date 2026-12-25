@@ -1,47 +1,25 @@
 const { BrowserWindow, session, webFrameMain } = require('electron');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto');
 const http = require('node:http');
 const { createObservedMedia } = require('./observed-media.cjs');
 const { createPlaybackVerifier } = require('./playback-verifier.cjs');
 const {createSourcePageReader}=require('./source-page-reader.cjs');
-const {playerDocument}=require('./player-document.cjs');
+const {playerDocument,selectedFrameUrl}=require('./player-document.cjs');
 const {createIsolatedPlayers}=require('./isolated-player.cjs');
+const {createPlaybackDiagnostics}=require('./playback-diagnostics.cjs');
 const {publicUrl,publicNetworkUrl,pinnedAddress,sourceRequestAllowed,createNetworkBudget,createPinnedProxy}=require('./source-network.cjs');
 const { eventUrl:streameastEventUrl,serverUrl:streameastServerUrl,publishedFreePlayer,CATEGORIES:STREAMEAST_CATEGORIES } = require('./streameast-catalog.cjs');
 const verificationPolicy=require('../lib/playback/verification-policy.json');
 
 const OBSERVE_MS = 20000;
+const PLAYLIST_GRACE_MS = 2000;
 const OBSERVER_SLOTS = verificationPolicy.concurrency;
-const MAX_FRAMES = 32;
-const SPORTSPATRIKA_MAX_FRAMES = 64;
-const NFLSTREAMS_MAX_FRAMES = 64;
-const TVAPP_EMBED_MAX_FRAMES = 64;
-const FXTREND_PPV_MAX_FRAMES = 64;
 const incomplete = (phase, reason) => ({kind:'incomplete',phase,reason,retryAfterMs:30000});
 const noFeed = (phase, reason) => ({kind:'no-feed',phase,reason});
-function observedMediaKind(value,contentType){
-  if(/(?:text\/html|application\/xhtml\+xml)/i.test(contentType))return null;
-  let path;try{path=new URL(value).pathname;}catch{return null;}
-  if(/(?:application\/(?:vnd\.apple\.mpegurl|x-mpegurl)|audio\/(?:mpegurl|x-mpegurl))/i.test(contentType)||/\.m3u8$/i.test(path))return 'hls';
-  if(/application\/dash\+xml/i.test(contentType)||/\.mpd$/i.test(path))return 'dash';
-  const binary=!contentType||/application\/octet-stream/i.test(contentType);
-  if(/^video\/(?:x-)?flv(?:;|$)/i.test(contentType)||binary&&/\.flv$/i.test(path))return 'flv';
-  if(/^video\/(?:mp2t|mpegts)(?:;|$)/i.test(contentType)||binary&&/\.(?:ts|m2ts)$/i.test(path))return 'mpegts';
-  if(/^(?:video\/(?:mp4|webm|x-m4v)|application\/mp4)(?:;|$)/i.test(contentType)||
-    /\.(?:mp4|m4v|webm)$/i.test(path)&&(!contentType||/application\/octet-stream/i.test(contentType)))return 'progressive';
-  return null;
-}
-function isOfflinePlayerState(state) {
-  return state.readyState !== 'loading' && !state.hasVideo && state.status === 'Offline' &&
-    (state.title === 'Stream is Offline' && state.description.startsWith('The stream is currently offline.') ||
-      state.title === 'Stream Player - Offline' && state.description === 'Stream is currently offline');
-}
-
-function isNetworkErrorPlayerState(state) {
-  return state.readyState === 'complete' && !state.hasVideo && state.title === 'Technical Issue' &&
-    state.errorVisible && state.errorHeading === 'Network Error' &&
-    state.errorDescription.startsWith('We are having trouble connecting to the server. Please reload the page.');
-}
+const {nativePlayback}=require('../native/collector/bridge.cjs');
+const observedMediaKind=(url,contentType)=>nativePlayback().observedMediaKind(url,contentType)??null;
+const observedPlayerFailure=state=>nativePlayback().observedPlayerFailure(state)??null;
+const embeddedPlayerKind=(event,server)=>nativePlayback().embeddedPlayerKind(event,server)??null;
 
 function liveFramesInSubtree(mainFrame) {
   return mainFrame.framesInSubtree.filter(frame => frame && !frame.isDestroyed());
@@ -49,40 +27,16 @@ function liveFramesInSubtree(mainFrame) {
 
 const {selectedPlayerEvidence}=require('./player-evidence.cjs');
 
-function dudestreamCfbEmbeddedPair(event,server) {
-  return !!event && !!server && event.origin === 'https://dudestream1.com' && !event.search &&
-    /^\/cfb[1-9]\d{0,2}\/$/.test(event.pathname) && server.origin === 'https://embedsports.me' && !server.search &&
-    /^\/american-football\/[a-z0-9]+(?:-[a-z0-9]+)*-vs-[a-z0-9]+(?:-[a-z0-9]+)*-stream-[12]$/.test(server.pathname);
-}
-
 function offlinePlayerFrame(source, frames, embeddedEventUrl) {
-  const sourceUrl = publicUrl(source);
-  if (!sourceUrl || sourceUrl.search || sourceUrl.port) return null;
-  const direct = sourceUrl.hostname === 'vipbox.fm' && /^\/live\/(?:nfl|ncaaf|nba)\/[a-z0-9]+(?:-[a-z0-9]+)*-[1-9]\d{0,3}$/.test(sourceUrl.pathname) ||
-    sourceUrl.hostname === 'strikeout.im' && /^\/(?:nfl|college-football|nba)\/[1-9]\d{0,3}\/[a-z0-9]+(?:-[a-z0-9]+)*-stream$/.test(sourceUrl.pathname) ||
-    sourceUrl.hostname === 'www.vipboxtv.sk' && /^\/cfb\/[1-9]\d{0,3}\/stream-[a-z0-9]+(?:-[a-z0-9]+)*-live$/.test(sourceUrl.pathname);
-  const embedded = embeddedEventUrl ? publicUrl(embeddedEventUrl) : null;
-  const team = embedded?.hostname === 'ms.buffstream.io' && !embedded.search && !embedded.port ?
-    /^\/(nfl|cfb|nba)-streams\/([a-z0-9]+(?:-[a-z0-9]+)*)-live-stream$/.exec(embedded.pathname) : null;
-  const pair = sourceUrl.hostname === 'embedsports.me' ?
-    /^\/(american-football|basketball)\/([a-z0-9]+(?:-[a-z0-9]+)*)-vs-([a-z0-9]+(?:-[a-z0-9]+)*)-stream-[12]$/.exec(sourceUrl.pathname) : null;
-  const dudestream = dudestreamCfbEmbeddedPair(embedded,sourceUrl);
-  const selected = embeddedEventUrl ? !!pair && (dudestream || !!team &&
-    (team[1]==='nba' ? pair[1]==='basketball' : pair[1]==='american-football') &&
-    (team[2] === pair[2] || team[2] === pair[3])) : direct;
-  if (!selected) return null;
-  const playerPath=embeddedEventUrl ? team?.[1]==='nba' ? '/sd0embed/NBA' : '/sd0embed/NFL' :
-    sourceUrl.hostname==='vipbox.fm'&&sourceUrl.pathname.startsWith('/live/nba/')||
-    sourceUrl.hostname==='strikeout.im'&&sourceUrl.pathname.startsWith('/nba/') ? '/sd0embed/NBA' : '/sd0embed/NFL';
+  if (typeof source !== 'string' || (embeddedEventUrl != null && typeof embeddedEventUrl !== 'string')) return null;
+  const playerPath = nativePlayback().offlinePlayerPath(source, embeddedEventUrl ?? null);
+  if (!playerPath) return null;
+  const dudestream = embeddedEventUrl?.startsWith('https://dudestream1.com/');
   const players = frames.filter(frame => {
     try {
-      const url = new URL(frame.url);
-      const owned = !embeddedEventUrl || (dudestream ? belongsToDudestreamPage(frame,source,embeddedEventUrl) :
+      if (!nativePlayback().isOfflinePlayerFrame(playerPath, frame.url)) return false;
+      return !embeddedEventUrl || (dudestream ? belongsToDudestreamPage(frame,source,embeddedEventUrl) :
         belongsToEmbeddedServer(frame,source));
-      return url.protocol === 'https:' && (url.pathname === playerPath ||
-        playerPath==='/sd0embed/NFL'&&url.pathname==='/sd0embed/american-football') &&
-        ['fallafar.me','posamari.me','dervlin.me','ninguno.cc','lonpapil.eu'].includes(url.hostname) &&
-        owned;
     }
     catch { return false; }
   });
@@ -123,21 +77,25 @@ function belongsToDudestreamPage(frame,serverUrl,eventUrl) {
   return false;
 }
 
-function sportspatrikaEntry(value) {
-  const url = publicUrl(value);
-  return !!url && url.origin === 'https://embed.sportspatrika.com' && url.pathname === '/live/embed.php' &&
-    /^\?ch=es[0-9]+$/.test(url.search);
-}
-
 function belongsToSelectedStreameastPlayer(frame,current) {
   if(!current.selection?.playerUrl||!current.selection.playerFrame||!frame)return false;
   try {
     const main=current.window.webContents.mainFrame;
+    if(current.selection.playerFrame===main)return frame===main&&main.url===current.selection.playerUrl;
     let root=frame;
     while(root.parent&&root.parent!==main)root=root.parent;
     return root===current.selection.playerFrame&&root.parent===main&&
       root.url===current.selection.playerUrl&&main.framesInSubtree.includes(root);
   } catch{return false;}
+}
+
+// A server page classified as its own free player needs no frame walk; the isolated player still proves decoded video.
+function selectedInlinePlayer(current) {
+  try {
+    const main=current.window.webContents.mainFrame,url=current.selection?.playerUrl;
+    if(!url||current.selection.playerFrame!==main||main.url!==url||!playerDocument(url))return null;
+    return {url,referer:url};
+  } catch{return null;}
 }
 
 function selectedWikisportJwFrame(current,frames) {
@@ -177,36 +135,14 @@ function allowsSelectedStreameastNavigation(frame,target,current) {
 }
 
 function recognizedDlivePixelTransport(evidence) {
-  if (!evidence || evidence.loaderConfigured !== true) return false;
-  const player = publicUrl(evidence.playerUrl);
-  const frame = publicUrl(evidence.frameUrl);
-  const jw = publicUrl(evidence.jwSource);
-  const observed = publicUrl(evidence.observedUrl);
-  return !!player && !!frame && !!jw && !!observed &&
-    player.origin === 'https://dlive.sx' && !player.port && !player.search &&
-    /^\/stream\/stream-[1-9][0-9]{0,3}\.php$/.test(player.pathname) &&
-    frame.origin === 'https://dembed.top' && !frame.port &&
-    !jw.port && !jw.search && /\/index\.m3u8$/.test(jw.pathname) &&
-    observed.origin === jw.origin && observed.pathname === jw.pathname &&
-    (!observed.search || /^\?_=[0-9]{10,16}$/.test(observed.search));
-}
-
-function tvappEmbedEntry(value) {
-  const url = publicUrl(value);
-  return !!url && url.origin === 'https://embed.st' && !url.search && !url.port &&
-    /^\/embed\/[a-z0-9-]{1,32}\/[a-zA-Z0-9_-]{1,120}\/[1-9][0-9]{0,2}$/.test(url.pathname);
-}
-
-function fxtrendPpvEntry(value) {
-  const url = publicUrl(value);
-  return !!url && ['https://fxtrend.st','https://foxiy.st'].includes(url.origin) && !url.search && !url.port &&
-    /^\/event\/ppv-[a-z0-9]+(?:-[a-z0-9]+)*-vs-[a-z0-9]+(?:-[a-z0-9]+)*\/(?:core|vector|vertex|hotel)\/[1-9][0-9]{0,2}$/.test(url.pathname);
+  return evidence?.loaderConfigured === true && typeof evidence.playerUrl === 'string' &&
+    typeof evidence.frameUrl === 'string' && typeof evidence.jwSource === 'string' &&
+    typeof evidence.observedUrl === 'string' && nativePlayback().recognizedDlivePixelTransport(evidence);
 }
 
 function aianimalvibesPlayer(value) {
-  const url = publicUrl(value);
-  return !!url && url.origin === 'https://ch.aianimalvibes.com' &&
-    /^\/(?:football|cfb)\/[0-9]{1,10}$/.test(url.pathname) && !url.search && !url.port;
+  return typeof value === 'string' && value.startsWith('https://ch.aianimalvibes.com/') &&
+    nativePlayback().isPlayerDocument(value);
 }
 
 function createNavigationPolicy(value,allowStreameastServer=false) {
@@ -219,12 +155,15 @@ function createNavigationPolicy(value,allowStreameastServer=false) {
   const mygoodstreamShort = initial.origin === 'https://mygoodstream.pw' &&
     /^\/short\/[A-Za-z0-9]{8,32}$/.test(initial.pathname);
   const providerRedirect = !initial.search && !initial.hash && !initial.port ?
-    initial.origin === 'https://dudestream1.com' && /^\/[a-z0-9]{16,32}$/.test(initial.pathname)
-      ? target => target.origin === initial.origin && target.pathname === '/nfl2/' :
+    initial.origin === 'https://dudestream1.com' && /^\/[a-z0-9]{4,32}$/.test(initial.pathname)
+      ? target => target.origin === initial.origin && /^\/(?:nfl|cfb)[1-9]\d{0,2}\/$/.test(target.pathname) :
     mygoodstreamShort
       ? target => target.origin === 'https://v2.mygoodstream.pw' && /^\/watch\/[a-f0-9]{24}$/.test(target.pathname) :
     initial.origin === 'https://shd247.world' && /^\/live-go-streaming-[0-9]+\.html$/.test(initial.pathname)
-      ? target => target.origin === 'https://streamhd247.click' && target.pathname === initial.pathname : null : null;
+      ? target => /^https:\/\/streamhd247\.[a-z]{2,12}$/.test(target.origin) && target.pathname === initial.pathname :
+    // A server may add the directory slash to a feed page before serving it.
+    !event && !initial.pathname.endsWith('/')
+      ? target => target.origin === initial.origin && target.pathname === `${initial.pathname}/` : null : null;
   let current = value;
   let phase = value === canonical ? 'canonical' : 'initial';
   return target => {
@@ -267,7 +206,7 @@ function authorized(value, expected) {
   return left.length === right.length && timingSafeEqual(left,right);
 }
 
-function createObserverSlot(index, resolveAddress = pinnedAddress) {
+function createObserverSlot(index, resolveAddress = pinnedAddress, diagnostics=createPlaybackDiagnostics()) {
   const debug = (...parts) => { if (process.env.SUNDAY_ROOM_OBSERVER_DEBUG === '1') console.error('[observer]',index,...parts); };
   const partition = `sportsurge-observer-${index}-${randomUUID()}`;
   const sourceSession = session.fromPartition(partition,{cache:false});
@@ -281,6 +220,7 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
 
   function endActive(current,result) {
     if (active !== current) return;
+    current.diagnostics.finish(result);
     active = undefined;
     debug('finished',result?.kind || (result ? 'media found' : 'canceled'));
     requests.clear();
@@ -294,34 +234,62 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
     current.resolve(result);
   }
 
-  async function selectedDocument(current){
+  async function selectedDocument(current,early=false){
+    const inline=selectedInlinePlayer(current);
+    if(inline)return inline;
     try{
       const main=current.window.webContents.mainFrame,edges=[];
       let frame=main;
       for(let depth=0;depth<8;depth++){
         const url=frame.url,evidence=await frame.executeJavaScript(`(${selectedPlayerEvidence.toString()})()`);
         if(active!==current||frame.isDestroyed()||frame.url!==url)return null;
+        if(current.window.webContents.mainFrame!==main)return null;
+        const frames=liveFramesInSubtree(main);
+        if(!frames.includes(frame))return null;
         if(evidence?.kind==='media'){
-          if(!playerDocument(url)||current.selection&&!belongsToSelectedStreameastPlayer(frame,current)||
+          const chain=[main,...edges.map(edge=>edge.child)];
+          const documentFrame=chain.findLast(item=>playerDocument(item.url));
+          if(!documentFrame||current.selection&&!belongsToSelectedStreameastPlayer(frame,current)||
             current.embeddedEventUrl&&!belongsToEmbeddedServer(frame,current.url))return null;
+          for(const edge of edges){
+            const selected=await edge.parent.executeJavaScript(`(${selectedPlayerEvidence.toString()})()`);
+            if(selected?.kind!=='frame'||selected.url!==edge.src)return null;
+          }
+          if(active!==current||frame.isDestroyed()||frame.url!==url||current.window.webContents.mainFrame!==main)return null;
+          const currentFrames=liveFramesInSubtree(main);
+          if(!currentFrames.includes(frame))return null;
           if(!edges.every(edge=>!edge.parent.isDestroyed()&&!edge.child.isDestroyed()&&edge.child.parent===edge.parent&&
-            edge.parent.url===edge.parentUrl&&edge.child.url===edge.url))return null;
-          const referer=frame.parent?.url||current.embeddedEventUrl||current.url;
-          return publicUrl(referer)?{url,referer}:null;
+            edge.parent.url===edge.parentUrl&&edge.child.url===edge.url&&currentFrames.includes(edge.parent)&&
+            currentFrames.filter(child=>child.parent===edge.parent&&child.url===edge.url).length===1))return null;
+          if(early&&evidence.sources?.length!==0){
+            const pending=current.pendingPlaylist;
+            if(pending?.frame!==frame||pending.url!==url){
+              current.pendingPlaylist={frame,url,at:Date.now()};
+              return null;
+            }
+            if(Date.now()-pending.at<PLAYLIST_GRACE_MS)return null;
+          }
+          const referer=documentFrame.parent?.url||current.embeddedEventUrl||current.url;
+          return publicUrl(referer)?{url:documentFrame.url,referer}:null;
         }
         if(evidence?.kind!=='frame')return null;
-        const children=liveFramesInSubtree(main).filter(child=>child.parent===frame&&child.url===evidence.url);
+        const children=frames.filter(child=>child.parent===frame&&selectedFrameUrl(evidence.url,child.url));
         if(children.length!==1)return null;
-        edges.push({parent:frame,child:children[0],parentUrl:url,url:children[0].url});frame=children[0];
+        edges.push({parent:frame,child:children[0],parentUrl:url,url:children[0].url,src:evidence.url});frame=children[0];
       }
     }catch{}
     return null;
   }
 
-  async function captureDeadline(current){
-    current.fallbackTimer=setTimeout(()=>endActive(current,incomplete(current.mediaObserved?'ownership':'capture','deadline')),1000);
-    const player=await selectedDocument(current);
-    endActive(current,{...incomplete(current.mediaObserved?'ownership':'capture','deadline'),...(player?{player}:{})});
+  // Ends a capture that ran out of time or budget. A known player page still on screen goes to the isolated player,
+  // which plays streams the observer cannot read itself, such as ones that fetch large disguised segments.
+  async function endCapture(current,limit){
+    if(active!==current)return;
+    clearTimeout(current.timer);
+    const result=incomplete(current.mediaObserved?'ownership':'capture',limit??(current.unrecognizedPlayer?'unrecognized-player':'deadline'));
+    current.fallbackTimer=setTimeout(()=>endActive(current,result),1000);
+    const player=await selectedDocument(current)??current.unrecognizedDocument;
+    endActive(current,{...result,...(player?{player}:{})});
   }
 
   sourceSession.webRequest.onBeforeRequest((details,callback) => {
@@ -356,7 +324,10 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
       callback({ cancel: true });
       return;
     }
-    owners.set(details.id,current);
+    if(details.webContentsId===undefined||details.webContentsId===current.window.webContents.id){
+      owners.set(details.id,current);
+      current.diagnostics.network('request',details);
+    }
     callback({ cancel: false });
   });
   sourceSession.webRequest.onBeforeSendHeaders((details,callback) => {
@@ -375,11 +346,12 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
   sourceSession.webRequest.onHeadersReceived((details,callback) => {
     const candidate = requests.get(details.id);
     requests.delete(details.id);
-    owners.delete(details.id);
+    const owner=owners.get(details.id);
+    if(owner===active)owner?.diagnostics.network('response',details);
     const contentType = Object.entries(details.responseHeaders || {}).find(([name]) => name.toLowerCase() === 'content-type')?.[1]?.[0] || '';
     const kind=observedMediaKind(details.url,contentType);
     const isHls = kind==='hls';
-    const failedManifest=active?.purpose==='probe'&&isHls&&details.statusCode>=400&&details.statusCode<=599;
+    const failedManifest=active&&active.purpose!=='playback'&&isHls&&details.statusCode>=400&&details.statusCode<=599;
     if (active && candidate?.operation===active && (details.statusCode >= 200 && details.statusCode < 300 || failedManifest) && kind) {
       const current = active;
       current.mediaObserved = true;
@@ -408,6 +380,9 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
         const key = `${candidate.url}\n${refererUrl.href}\n${origin || ''}`;
         if (!current.probeKeys.has(key) && current.probeKeys.size < 8) {
           current.probeKeys.add(key);
+          // A player's declared source may redirect before it returns media, e.g. to a session playlist.
+          const requested=[candidate.url];
+          while(requested.length<4&&current.redirects.has(requested.at(-1)))requested.push(current.redirects.get(requested.at(-1)));
           const probe = async () => {
             if (active !== current) return;
             let subtree;
@@ -426,16 +401,20 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
                 if(parent.isDestroyed())return null;
                 if(subtree.filter(sibling=>sibling.parent===parent&&sibling.url===childUrl).length!==1)return null;
                 const evidence=await parent.executeJavaScript(`(${selectedPlayerEvidence.toString()})()`);
-                if(evidence?.kind!=='frame'||evidence.url!==childUrl)return null;
+                if(evidence?.kind!=='frame'||!selectedFrameUrl(evidence.url,childUrl))return null;
                 ancestry.push({child,parent,childUrl,parentUrl});
               }
               const evidence=await item.executeJavaScript(`(${selectedPlayerEvidence.toString()})()`);
               if(!ancestry.every(edge=>!edge.child.isDestroyed()&&!edge.parent.isDestroyed()&&
                 edge.child.parent===edge.parent&&edge.child.url===edge.childUrl&&edge.parent.url===edge.parentUrl))return null;
               if(evidence?.kind!=='media'||!Array.isArray(evidence.sources))return null;
+              current.unrecognizedPlayer=evidence.sources.length===0;
+              // Ad scripts can later navigate the player frame away; keep the document that held the player while it played.
+              if(current.unrecognizedPlayer&&!current.unrecognizedDocument)
+                void selectedDocument(current).then(player=>{if(player)current.unrecognizedDocument??=player;});
               const pixel=recognizedDlivePixelTransport({playerUrl:current.selection?.playerUrl,
                 frameUrl:item.url,jwSource:evidence.jwSource,observedUrl:candidate.url,loaderConfigured:evidence.loaderConfigured});
-              return evidence.sources.includes(candidate.url)||pixel?{transport:pixel?'dlive-pixel-gzip-ts':undefined}:null;
+              return requested.some(url=>evidence.sources.includes(url))||pixel?{transport:pixel?'dlive-pixel-gzip-ts':undefined}:null;
             }));
             if (active !== current) return;
             if(results.length&&results.every(result=>result.status==='rejected')){
@@ -459,6 +438,7 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
                   (!current.embeddedEventUrl || belongsToEmbeddedServer(playerFrame,current.url));
               } catch {}
               if (!stillOwned) return;
+              current.diagnostics.selected({...details,frame:playerFrame});
               if(failedManifest){endActive(current,incomplete('capture','upstream-http'));return;}
               endActive(current,{ url: candidate.url, referer: refererUrl.href,
                 ...(kind!=='hls'?{kind}:{}),
@@ -474,19 +454,35 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
               current.probeTimers.add(timer);
             }
           };
-          const runProbe = () => { void probe().catch(error => {
-            debug('media probe failed',error?.message);
-            endActive(current,incomplete('ownership','script-failed'));
-          }); };
+          const runProbe = () => {
+            current.inspections++;
+            void probe().catch(error => {
+              debug('media probe failed',error?.message);
+              endActive(current,incomplete('ownership','script-failed'));
+            }).finally(()=>{current.inspections--;});
+          };
           runProbe();
         }
       }
     }
     callback({ cancel: false });
   });
-  function observe(url,purpose,embeddedEventUrl,selection) {
+  sourceSession.webRequest.onBeforeRedirect?.(details=>{
+    const owner=owners.get(details.id);
+    if(owner!==active||!owner)return;
+    owner.diagnostics.network('redirect',details);
+    if(owner.redirects.size<64)owner.redirects.set(details.redirectURL,details.url);
+  });
+  for(const [method,event] of [['onCompleted','completed'],['onErrorOccurred','error']])
+    sourceSession.webRequest[method]?.(details=>{
+      const owner=owners.get(details.id);
+      if(owner===active)owner?.diagnostics.network(event,details);
+      owners.delete(details.id);requests.delete(details.id);
+    });
+  function observe(url,purpose,embedding,selection,traceId) {
+    const embeddedEventUrl=embedding?.url;
     if (active) return null;
-    const window = new BrowserWindow({ show: false, webPreferences: {
+    const window = new BrowserWindow({ show: false, height: 1080, webPreferences: {
       partition, contextIsolation: true, sandbox: true,
       nodeIntegration: false, webSecurity: true, disableDialogs: true, backgroundThrottling: false,
     } });
@@ -514,16 +510,32 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
     let current;
     const promise = new Promise(resolve => {
       current = { window, url, embeddedEventUrl, selection, navigation, purpose, resolve,
-        frameLimit:embeddedEventUrl && new URL(embeddedEventUrl).hostname==='nflstreams.org' ? NFLSTREAMS_MAX_FRAMES :
-          sportspatrikaEntry(url) ? SPORTSPATRIKA_MAX_FRAMES :
-            tvappEmbedEntry(url) ? TVAPP_EMBED_MAX_FRAMES :
-              fxtrendPpvEntry(url) ? FXTREND_PPV_MAX_FRAMES : MAX_FRAMES,
-        deadline: Date.now()+OBSERVE_MS, probeKeys: new Set(), probeTimers: new Set(),
-        timer: setTimeout(() => void captureDeadline(current),OBSERVE_MS) };
-      current.network=createNetworkBudget({frames:current.frameLimit,onLimit:reason=>endActive(current,incomplete('capture',reason))});
+        inspections:0,selectionConfirmed:!selection&&!embeddedEventUrl,
+        diagnostics:diagnostics.begin('capture',traceId),
+        frameLimit:nativePlayback().observerFrameLimit(url,embedding?.kind==='nfl'),
+        deadline: Date.now()+OBSERVE_MS, probeKeys: new Set(), probeTimers: new Set(), redirects: new Map(),
+        timer: setTimeout(() => void endCapture(current),OBSERVE_MS) };
+      current.network=createNetworkBudget({frames:current.frameLimit,onLimit:reason=>void endCapture(current,reason)});
       active = current;
+      if(purpose==='verification')window.webContents.on('did-fail-load',(_event,_code,description,failedUrl,mainFrame)=>{
+        if(active!==current||!mainFrame||failedUrl!==(embeddedEventUrl||url)||description==='ERR_ABORTED'||
+          current.mediaObserved||current.playerActivated||current.inspections||current.unrecognizedDocument)return;
+        endActive(current,incomplete('capture','player-network-error'));
+      });
       current.playerTimer = setInterval(() => {
-        if (active !== current || current.playerActivated) return;
+        if (active !== current) return;
+        const verifying=current.purpose==='verification';
+        const canInspect=()=>verifying
+          ? current.selectionConfirmed&&current.inspections===0
+          : current.purpose==='playback'&&!current.selection&&!current.embeddedEventUrl&&!current.mediaObserved;
+        if(canInspect()&&!current.playerInspecting){
+          current.playerInspecting=true;
+          void selectedDocument(current,verifying).then(player=>{
+            if(active===current&&canInspect()&&player)
+              endActive(current,{...incomplete('capture','unverified'),player});
+          }).finally(()=>{current.playerInspecting=false;});
+        }
+        if(current.playerActivated)return;
         let frames;
         try { frames = liveFramesInSubtree(window.webContents.mainFrame); }
         catch { endActive(current,incomplete('ownership','frame-detached')); return; }
@@ -539,11 +551,12 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
               return rect.width>0&&rect.height>0&&style.display!=='none'&&style.visibility!=='hidden';})(),
             errorHeading:document.querySelector('.error-state > h2')?.textContent.trim() || '',
             errorDescription:document.querySelector('.error-state > p')?.textContent.trim() || ''})`).then(state => {
-            if (active === current && !frame.isDestroyed() && frame.url === url &&
-              current.window.webContents.mainFrame.framesInSubtree.includes(frame) &&
-              (!current.embeddedEventUrl || belongsToEmbeddedServer(frame,current.url)) &&
-              (isOfflinePlayerState(state) || isNetworkErrorPlayerState(state))) {
-              if (isOfflinePlayerState(state)) {
+            if (active !== current || frame.isDestroyed() || frame.url !== url ||
+              !current.window.webContents.mainFrame.framesInSubtree.includes(frame) ||
+              current.embeddedEventUrl && !belongsToEmbeddedServer(frame,current.url)) return;
+            const failure=observedPlayerFailure(state);
+            if (failure) {
+              if (failure==='offline') {
                 debug('player explicitly offline');
                 endActive(current,noFeed('activation','offline'));
               } else {
@@ -637,6 +650,14 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
           current.selection.playerFrame=frame;
         } catch {endActive(current,incomplete('ownership','frame-detached'));}
       });
+      const confirmSelection=valid=>{
+        if(active!==current)return;
+        if(!valid||window.webContents.getURL()!==(embeddedEventUrl||url)){
+          endActive(current,incomplete('ownership','selection-changed'));
+          return;
+        }
+        current.selectionConfirmed=true;
+      };
       if(selection)window.webContents.on('dom-ready',()=>{
         if(active!==current||window.webContents.getURL()!==url||current.selection.playerUrl)return;
         void window.webContents.mainFrame.executeJavaScript('document.documentElement.outerHTML').then(html=>{
@@ -645,6 +666,16 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
           const player=publishedFreePlayer(html,event,url);
           if(player.kind!=='page'){endActive(current,incomplete('ownership','unrecognized-player'));return;}
           current.selection.playerUrl=player.url;
+          if(player.url===url){
+            current.selection.playerFrame=window.webContents.mainFrame;
+            return window.webContents.mainFrame.executeJavaScript(`(() => {
+              if(location.href!==${JSON.stringify(url)})return false;
+              const roots=document.querySelectorAll('#se-player-root.se-player');
+              if(roots.length!==1||roots[0].querySelector('iframe'))return false;
+              for(const frame of document.querySelectorAll('iframe'))frame.remove();
+              return true;
+            })()`).then(confirmSelection);
+          }
           const expected=JSON.stringify(player.url),page=JSON.stringify(url);
           return window.webContents.mainFrame.executeJavaScript(`(() => {
             if(location.href!==${page})return false;
@@ -656,19 +687,41 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
             const selected=frames[0].cloneNode(false);
             frames[0].replaceWith(selected);
             return true;
-          })()`).then(valid=>{if(active===current&&!valid)endActive(current,incomplete('ownership','selection-changed'));});
+          })()`).then(confirmSelection);
         }).catch(()=>{if(active===current)endActive(current,incomplete('ownership','script-failed'));});
       });
       if(embeddedEventUrl)window.webContents.on('dom-ready',()=>{
         if(active!==current||window.webContents.getURL()!==embeddedEventUrl)return;
         const selectedUrl=JSON.stringify(url),eventUrl=JSON.stringify(embeddedEventUrl);
-        const isNfl=new URL(embeddedEventUrl).hostname==='nflstreams.org';
-        const isDudestream=new URL(embeddedEventUrl).hostname==='dudestream1.com';
+        const isNfl=embedding.kind==='nfl';
+        const isDudestream=embedding.kind==='dudestream';
+        const isPiratecat=embedding.kind==='piratecat';
+        const isTrend8=embedding.kind==='trend';
+        const isSportsbite=embedding.kind==='sportsbite';
         void window.webContents.executeJavaScript(`(() => {
           if(location.href!==${eventUrl})return false;
+          if(${isPiratecat}){
+            if(typeof window.openPreview!=='function')return false;
+            window.openPreview(${selectedUrl});
+            const overlays=document.querySelectorAll('#pcPrevOv');
+            if(overlays.length!==1)return false;
+            const bodies=overlays[0].querySelectorAll('.pcPrev-body');
+            if(bodies.length!==1)return false;
+            const frames=bodies[0].querySelectorAll('iframe');
+            if(frames.length!==1||frames[0].getAttribute('src')!==${selectedUrl})return false;
+            for(const frame of document.querySelectorAll('iframe'))if(frame!==frames[0])frame.remove();
+            return true;
+          }
+          if(${isSportsbite}){
+            for(const frame of document.querySelectorAll('iframe'))frame.remove();
+            const frame=document.createElement('iframe');
+            frame.src=${selectedUrl};frame.width='800';frame.height='450';frame.allowFullscreen=true;
+            document.body.prepend(frame);
+            return true;
+          }
           if(${isNfl}){
             if(document.querySelector('.home__team-fixture-matche.fixture-active')?.href!==${eventUrl})return false;
-          }else{
+          }else if(!${isTrend8}){
             const canonical=document.querySelector('link[rel="canonical"]')?.href;
             if(!canonical)return false;
             if(${isDudestream}&&canonical!==${eventUrl})return false;
@@ -676,21 +729,22 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
             if(!['http:','https:'].includes(canonicalUrl.protocol)||canonicalUrl.hostname!==eventUrl.hostname||
               canonicalUrl.pathname!==eventUrl.pathname||canonicalUrl.search||canonicalUrl.hash)return false;
           }
-          const matches=[];
+          const templates=[],mounted=[];
           for(const script of document.querySelectorAll(${isNfl?"'.theatre1 script[type=\"text/template\"]'":"'script[type=\"text/template\"]'"})){
             const frames=new DOMParser().parseFromString(script.textContent,'text/html').querySelectorAll('iframe[src]');
-            if(frames.length===1&&frames[0].getAttribute('src')===${selectedUrl})matches.push(frames[0].getAttribute('src'));
+            if(frames.length===1&&frames[0].getAttribute('src')===${selectedUrl})templates.push(frames[0].getAttribute('src'));
           }
           for(const frame of document.querySelectorAll(${isNfl?"'.theatre1 iframe[src]'":"'iframe[src]'"})){
-            if(frame.getAttribute('src')===${selectedUrl})matches.push(frame.getAttribute('src'));
+            if(frame.getAttribute('src')===${selectedUrl})mounted.push(frame.getAttribute('src'));
           }
-          if(matches.length!==1)return false;
+          if(${isNfl}?templates.length>1||mounted.length>1||templates.length+mounted.length===0:
+            templates.length+mounted.length!==1)return false;
           for(const frame of document.querySelectorAll('iframe'))frame.remove();
           const frame=document.createElement('iframe');
-          frame.src=matches[0];frame.width='800';frame.height='450';
+          frame.src=templates[0]||mounted[0];frame.width='800';frame.height='450';frame.allowFullscreen=true;
           document.body.prepend(frame);
           return true;
-        })()`).then(selected=>{if(active===current&&!selected)endActive(current,incomplete('ownership','selection-changed'));}).catch(()=>{
+        })()`).then(confirmSelection).catch(()=>{
           if(active===current)endActive(current,incomplete('ownership','script-failed'));
         });
       });
@@ -707,28 +761,33 @@ function createObserverSlot(index, resolveAddress = pinnedAddress) {
   }
   return { start, stop, observe, busy: () => !!active,
     preemptProbe: () => {
-      if (!active || active.purpose !== 'probe') return false;
+      if (!active || active.purpose === 'playback') return false;
       endActive(active,{ deferred:true });
       return true;
     } };
 }
 
-function createSportsurgeObserver({ controlToken, port = 0, resolveAddress = pinnedAddress }) {
-  const slots = Array.from({ length: OBSERVER_SLOTS },(_,index) => createObserverSlot(index,resolveAddress));
-  const media = createObservedMedia({ pinAddress:resolveAddress,validateUrl:publicUrl });
+function createSportsurgeObserver({ controlToken, port = 0, resolveAddress = pinnedAddress,diagnostics=createPlaybackDiagnostics() }) {
+  const slots = Array.from({ length: OBSERVER_SLOTS },(_,index) => createObserverSlot(index,resolveAddress,diagnostics));
+  const media = createObservedMedia({ pinAddress:resolveAddress,validateUrl:publicUrl,diagnostics });
   let appOrigin;
-  const players=createIsolatedPlayers({pinAddress:resolveAddress,authorizeTarget:async target=>{
+  const players=createIsolatedPlayers({diagnostics,pinAddress:resolveAddress,authorizeTarget:async target=>{
     if(!appOrigin)return false;
     try{return (await fetch(`${appOrigin}/api/internal/player`,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(45_000),
       headers:{'Content-Type':'application/json','x-sunday-control-token':controlToken},body:JSON.stringify(target)})).status===204;}catch{return false;}
   }});
-  const verifier=createPlaybackVerifier({registerHost:window=>players.registerHost(window,appOrigin,'verification')});
+  const verifier=createPlaybackVerifier({diagnostics,registerHost:window=>players.registerHost(window,appOrigin,'verification')});
   const sourcePages=createSourcePageReader({BrowserWindow,session,resolveAddress});
   const service = http.createServer(async (request,response) => {
-    const release = request.method === 'DELETE' && /^\/(media|player)\/([a-f0-9-]{36})$/.exec(request.url || '');
-    if (!release && (request.method !== 'POST' || !['/observe','/media','/verify','/source-page','/player'].includes(request.url))) { response.writeHead(404); response.end(); return; }
+    const release = request.method === 'DELETE' && /^\/(media|player|verify)\/([a-f0-9-]{36})$/.exec(request.url || '');
+    if (!release && (request.method !== 'POST' || !['/observe','/media','/verify','/source-page','/player','/diagnostics'].includes(request.url))) { response.writeHead(404); response.end(); return; }
     if (!authorized(request.headers['x-sunday-control-token'],controlToken)) { response.writeHead(401); response.end(); return; }
-    if (release) {if(release[1]==='media')media.close(release[2]);else await players.revoke(release[2]); response.writeHead(204); response.end(); return; }
+    if (release) {
+      if(release[1]==='media')media.close(release[2]);
+      else if(release[1]==='player')await players.revoke(release[2]);
+      else await verifier.revoke(release[2],0);
+      response.writeHead(204); response.end(); return;
+    }
     let operation;
     let closed = false;
     const onClose = () => { closed = true; operation?.cancel(); };
@@ -740,6 +799,11 @@ function createSportsurgeObserver({ controlToken, port = 0, resolveAddress = pin
         if (Buffer.byteLength(body) > 4096) { response.writeHead(413); response.end(); return; }
       }
       const input = JSON.parse(body);
+      if(request.url==='/diagnostics'){
+        response.off('close',onClose);
+        response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+        response.end(JSON.stringify(diagnostics.snapshot()));return;
+      }
       if(request.url==='/player'){
         const capability=await players.offer(input);
         if(closed){players.revoke(capability);return;}
@@ -780,6 +844,9 @@ function createSportsurgeObserver({ controlToken, port = 0, resolveAddress = pin
       const purpose = input?.purpose === undefined ? 'playback' : input.purpose;
       const embeddedEvent = input?.embeddedEventUrl === undefined ? undefined :
         typeof input.embeddedEventUrl === 'string' && publicUrl(input.embeddedEventUrl);
+      const kind=embeddedEvent && url && input.embeddedEventUrl===embeddedEvent.href && input.url===url.href
+        ? embeddedPlayerKind(embeddedEvent.href,url.href) : null;
+      const embedding=kind?{url:embeddedEvent.href,kind}:undefined;
       const rawSelection=input?.selection;
       let selection;
       if(rawSelection?.kind==='streameast-server'&&
@@ -794,22 +861,20 @@ function createSportsurgeObserver({ controlToken, port = 0, resolveAddress = pin
           selection={kind:'streameast-server',eventUrl:original,sourceEventId:sourceEvent.id,
             serverId:server.id};
       }
-      if (!url || purpose !== 'probe' && purpose !== 'playback' ||
-        input?.embeddedEventUrl !== undefined && !embeddedEvent ||
-        rawSelection!==undefined && !selection || selection && embeddedEvent ||
-        embeddedEvent && !(
-          embeddedEvent.hostname==='nflstreams.org'&&url.hostname==='piratecat.store'||
-          embeddedEvent.hostname==='ms.buffstream.io'&&url.hostname==='embedsports.me'||
-          dudestreamCfbEmbeddedPair(embeddedEvent,url))) {
+      if (!url || purpose !== 'probe' && purpose !== 'playback' && purpose !== 'verification' ||
+        input?.traceId!==undefined&&(typeof input.traceId!=='string'||!/^[a-f0-9]{64}$/.test(input.traceId)) ||
+        input?.embeddedEventUrl !== undefined && !embedding ||
+        rawSelection!==undefined && !selection || selection && embedding) {
         response.writeHead(400); response.end(); return;
       }
+      const traceId=input.traceId??randomBytes(32).toString('hex');
       for (const slot of slots) {
-        operation = slot.observe(url.href,purpose,embeddedEvent?.href,selection);
+        operation = slot.observe(url.href,purpose,embedding,selection,traceId);
         if (operation) break;
       }
       if (!operation && purpose === 'playback') {
         const victim = slots.find(slot => slot.preemptProbe());
-        if (victim) operation = victim.observe(url.href,purpose,embeddedEvent?.href,selection);
+        if (victim) operation = victim.observe(url.href,purpose,embedding,selection,traceId);
       }
       if (!operation) { response.writeHead(429); response.end(); return; }
       await resolveAddress((embeddedEvent||url).hostname,() => !closed);
@@ -826,7 +891,7 @@ function createSportsurgeObserver({ controlToken, port = 0, resolveAddress = pin
         return;
       }
       if (result === null) { response.writeHead(404); response.end(); return; }
-      const capability = await media.register(result);
+      const capability = await media.register(result,traceId);
       if (!capability) { response.writeHead(503); response.end(); return; }
       if (response.destroyed) { media.close(capability); return; }
       response.writeHead(200,{ 'content-type':'application/json', 'cache-control':'no-store' });
@@ -860,7 +925,7 @@ function createSportsurgeObserver({ controlToken, port = 0, resolveAddress = pin
     for (const slot of slots) slot.stop();
     return cleanup;
   }
-  return { start, stop,players,configureVerifier(value){appOrigin=value;verifier.configure(value);} };
+  return { start, stop,players,diagnosticsSnapshot:()=>diagnostics.snapshot(),configureVerifier(value){appOrigin=value;verifier.configure(value);} };
 }
 
-module.exports = { createSportsurgeObserver, createNavigationPolicy, publicNetworkUrl, isOfflinePlayerState, isNetworkErrorPlayerState, offlinePlayerFrame, activatePublishedJwVideo, aianimalvibesPlayer, belongsToSelectedStreameastPlayer, selectedWikisportJwFrame, allowsSelectedStreameastNavigation, recognizedDlivePixelTransport, selectedPlayerEvidence,observedMediaKind };
+module.exports = { createSportsurgeObserver, embeddedPlayerKind, selectedInlinePlayer, createNavigationPolicy, publicNetworkUrl, observedPlayerFailure, offlinePlayerFrame, activatePublishedJwVideo, aianimalvibesPlayer, belongsToSelectedStreameastPlayer, selectedWikisportJwFrame, allowsSelectedStreameastNavigation, recognizedDlivePixelTransport, selectedPlayerEvidence,observedMediaKind };

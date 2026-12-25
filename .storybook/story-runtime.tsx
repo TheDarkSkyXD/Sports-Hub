@@ -1,5 +1,5 @@
 import { useLayoutEffect, type ReactNode } from 'react';
-import type { Board, Playback, SourcesSnapshot } from '../lib/football/shared';
+import type { Board, Playback, RoomSourcesSnapshot, SourcesSnapshot } from '../lib/football/shared';
 import { parseUpdateFeedUrl, type DesktopUpdateBridge, type UpdateStatus } from '../lib/desktop-update';
 
 type MockApiProps = { children: ReactNode } & (
@@ -105,6 +105,16 @@ export function MockProduct({ children, board, snapshot, playback }: {
     window.fetch = (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url === '/api/games') return Promise.resolve(Response.json(board));
+      if (url === '/api/sources?view=room') {
+        const room: RoomSourcesSnapshot = {
+          revision: snapshot.revision,
+          collecting: snapshot.sources.some(source => source.pending),
+          games: snapshot.games.map(({ gameId, candidates, health, watchable }) => ({
+            gameId, candidates, health, watchable, pending: false,
+          })),
+        };
+        return Promise.resolve(Response.json(room));
+      }
       if (url === '/api/sources') return Promise.resolve(Response.json(init?.method === 'POST' ? {} : snapshot));
       if (url.startsWith('/api/playback')) {
         if (init?.method === 'DELETE') return Promise.resolve(Response.json({}));

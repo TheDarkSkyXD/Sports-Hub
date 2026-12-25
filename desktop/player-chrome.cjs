@@ -1,5 +1,6 @@
 const {randomUUID}=require('node:crypto');
 const path=require('node:path');
+const {raiseWindowOverlay,hasVisibleWindowOverlay}=require('./window-ui.cjs');
 const dispatchers=new WeakMap();
 
 const shortcuts=new Set(['toggle-playing','toggle-audible','toggle-room-fullscreen','toggle-theater',
@@ -72,6 +73,7 @@ function createPlayerChrome({createView,ipcMain,isCurrent,act}){
   }
   function raise(host){
     const entry=entries.get(host);if(entry&&!entry.contents.isDestroyed())host.window.contentView.addChildView(entry.view);
+    raiseWindowOverlay(host.window);
   }
   function bind(host,offer,bounds,snapshot){
     if(stopped||!isCurrent(offer,host))return;
@@ -105,7 +107,7 @@ function createPlayerChrome({createView,ipcMain,isCurrent,act}){
     if(signature!==active.signature){active.signature=signature;active.snapshot=next;send(entry);}
     entry.view.setBounds(bounds);display(entry);raise(host);
   }
-  function focus(host){const entry=entries.get(host);if(entry?.ready&&entry.loaded&&live(entry,entry.active))entry.contents.focus();}
+  function focus(host){const entry=entries.get(host);if(!hasVisibleWindowOverlay(host.window)&&entry?.ready&&entry.loaded&&live(entry,entry.active))entry.contents.focus();}
   function stop(){
     stopped=true;for(const host of entries.keys())destroy(host);
   }

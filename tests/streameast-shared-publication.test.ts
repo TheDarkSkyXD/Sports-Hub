@@ -14,16 +14,20 @@ import type { Session, StreameastCatalog } from '../lib/football/shared.ts';
 const captured = z.object({ now: z.number(), games: z.array(GameSchema),
   events: z.array(StreameastCatalogSchema.shape.events.element) }).parse(JSON.parse(readFileSync(
   new URL('./fixtures/streameast-shared-wikisport-20261017.json', import.meta.url), 'utf8')));
+const games = [
+  GameSchema.parse({ ...captured.games[0], eventRef: { provider: 'espn', league: 'ncaaf', id: '401856828' } }),
+  GameSchema.parse({ ...captured.games[1], eventRef: { provider: 'espn', league: 'ncaaf', id: '401856831' } }),
+];
 
 for (const checked of [false, true]) test(`an unchanged StreamEast checkpoint keeps a shared ${checked ? 'proven and selected' : 'unchecked'} Wikisport player on both published games`, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'streameast-shared-channel-'));
   const store = new FootballStore(join(directory, 'state.sqlite'));
   let now = captured.now;
-  store.savePartition('fbs', { games: captured.games.map(game => ({ ...game, partitions: ['fbs'] })), at: now });
+  store.savePartition('fbs', { games: games.map(game => ({ ...game, partitions: ['fbs'] })), at: now });
   const coordinator = new FootballCoordinator({ store, now: () => now, id: randomUUID,
     schedules: [{ id: 'fbs', league: 'ncaaf', path: 'college-football', group: '80' }],
     sources: [{ id: 'streameast', url: 'https://v2.streameast.ga/cfb-streams/', family: 'streameast', kind: 'browser-catalog' }],
-    readSchedule: async () => ({ games: captured.games, league: 'ncaaf', at: now }),
+    readSchedule: async () => ({ games, league: 'ncaaf', at: now }),
     readSeasonMembership: async () => { throw new Error('No membership network'); },
     readHtml: async () => { throw new Error('No listing network'); }, parseListings: () => ({ outcome: 'empty', observations: [] }),
     enrichObservation: row => row, compatiblePlayers: () => [], tvappPlayers: () => [], persistableLocator: () => false,
