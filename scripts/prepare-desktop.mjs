@@ -14,13 +14,14 @@ const staticFiles = path.resolve(distDir, 'static');
 
 await stat(server);
 const addon = await activeCollectorAddon(path.resolve('.'));
+const realStandalone = await realpath(standalone);
 for (const relative of [path.join('.desktop-runtime', 'rust-collector-addon'), path.join('native', 'collector')]) {
   const directory = await realpath(path.join(standalone, relative)).catch(error => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
   if (!directory) continue;
-  if (path.relative(standalone, directory) !== relative)
+  if (path.relative(realStandalone, directory) !== relative)
     throw new Error('Collector staging directory leaves its standalone output');
   await rm(directory, { recursive: true, force: true });
 }
